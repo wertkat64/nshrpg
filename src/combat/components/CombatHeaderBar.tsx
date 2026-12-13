@@ -1,38 +1,28 @@
-import { m, translateTerrainType, useI18n } from '../../i18n';
-import { MAX_INACTIVE_ROUNDS_BEFORE_DRAW, TERRAIN_TYPES } from '../constants/rules';
+import { m, useI18n } from '../../i18n';
 import { COMBAT_TEST_IDS } from '../constants/ui';
-import {
-  computeEffectiveVel,
-  computeIntangibleLimit,
-  isAtemporalCombat,
-} from '../engine/turnOrder';
-import type { CombatSessionState, TerrainType } from '../types';
+import type { DerivedCombatSnapshot } from '../types';
 
 export interface CombatHeaderBarProps {
-  readonly session: CombatSessionState;
+  readonly round: number;
+  readonly snapshot: DerivedCombatSnapshot;
   readonly canUndo: boolean;
+  readonly onPassTurn: () => void;
   readonly onUndo: () => void;
   readonly onReset: () => void;
-  readonly onFinishPrep: () => void;
-  readonly onChangeTerrain: (terrain: TerrainType) => void;
 }
 
 export function CombatHeaderBar({
-  session,
+  round,
+  snapshot,
   canUndo,
+  onPassTurn,
   onUndo,
   onReset,
-  onFinishPrep,
-  onChangeTerrain,
 }: CombatHeaderBarProps) {
   useI18n();
 
-  const activeCombatantId = session.turnOrder[session.activeTurnIndex] ?? null;
-  const activeCombatant =
-    session.combatants.find((c) => c.id === activeCombatantId) ?? null;
-
-  const atemporal = isAtemporalCombat(session.combatants);
-  const intangibleMax = computeIntangibleLimit(session.combatants);
+  const activeCombatant = snapshot.combatantsById[snapshot.activeTurnCombatantId] ?? null;
+  const hasActiveFighter = snapshot.combatants.some((c) => c.status === 'active');
 
   return (
     <header className="combat-hud" data-testid={COMBAT_TEST_IDS.headerBar}>
@@ -42,24 +32,22 @@ export function CombatHeaderBar({
             className="combat-badge combat-badge--round"
             data-testid={COMBAT_TEST_IDS.headerRoundBadge}
           >
-            {session.phase === 'prep'
-              ? m.combat_round_prep()
-              : m.combat_round_label({ round: session.round })}
+            {m.combat_round_label({ round })}
           </span>
 
-          {activeCombatant && session.phase === 'active' && (
+          {activeCombatant && (
             <span
               className="combat-badge combat-badge--turn"
               data-testid={COMBAT_TEST_IDS.headerActiveTurn}
             >
               {m.combat_turn_label({
                 name: activeCombatant.name,
-                vel: computeEffectiveVel(activeCombatant, session.terrain),
+                vel: activeCombatant.baseVel,
               })}
             </span>
           )}
 
-          {atemporal && (
+          {snapshot.isAtemporal && (
             <span
               className="combat-badge combat-badge--warn"
               data-testid={COMBAT_TEST_IDS.headerAtemporalBadge}
@@ -67,45 +55,18 @@ export function CombatHeaderBar({
               {m.combat_atemporal_badge()}
             </span>
           )}
-
-          {session.consecutiveInactiveRounds > 0 && (
-            <span
-              className={`combat-badge ${
-                session.consecutiveInactiveRounds >= MAX_INACTIVE_ROUNDS_BEFORE_DRAW
-                  ? 'combat-badge--error'
-                  : 'combat-badge--warn'
-              }`}
-            >
-              {m.combat_inactive_warning({ count: session.consecutiveInactiveRounds })}
-            </span>
-          )}
         </div>
 
         <div className="combat-hud-controls">
-          <select
-            className="combat-input combat-input--compact"
-            data-testid={COMBAT_TEST_IDS.headerTerrainBadge}
-            aria-label={m.combat_setup_terrain_label()}
-            value={session.terrain}
-            onChange={(e) => onChangeTerrain(e.target.value as TerrainType)}
+          <button
+            type="button"
+            className="btn btn--primary btn--sm"
+            data-testid={COMBAT_TEST_IDS.headerPassTurnBtn}
+            disabled={!hasActiveFighter}
+            onClick={onPassTurn}
           >
-            {TERRAIN_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {translateTerrainType(t)}
-              </option>
-            ))}
-          </select>
-
-          {session.phase === 'prep' && (
-            <button
-              type="button"
-              className="btn btn--primary btn--sm"
-              data-testid={COMBAT_TEST_IDS.headerFinishPrepBtn}
-              onClick={onFinishPrep}
-            >
-              {m.combat_finish_prep_btn()}
-            </button>
-          )}
+            {m.combat_pass_turn_btn()}
+          </button>
 
           <button
             type="button"
@@ -136,17 +97,8 @@ export function CombatHeaderBar({
           <strong>{m.combat_team_attacker_short()}</strong>
           <span>
             {m.combat_actions_counter({
-              remaining: session.teams.attacker.actionsRemaining,
-              max: session.teams.attacker.actionsMax,
-            })}
-          </span>
-          {session.teams.attacker.companionBonusRemaining > 0 && (
-            <span className="combat-mini-tag">{m.combat_companion_bonus_badge()}</span>
-          )}
-          <span className="muted">
-            {m.combat_intangible_counter({
-              used: session.teams.attacker.intangibleUsedThisRound,
-              max: intangibleMax,
+              remaining: snapshot.teams.attacker.actionsRemaining,
+              max: snapshot.teams.attacker.actionsMax,
             })}
           </span>
         </div>
@@ -158,17 +110,8 @@ export function CombatHeaderBar({
           <strong>{m.combat_team_defender_short()}</strong>
           <span>
             {m.combat_actions_counter({
-              remaining: session.teams.defender.actionsRemaining,
-              max: session.teams.defender.actionsMax,
-            })}
-          </span>
-          {session.teams.defender.companionBonusRemaining > 0 && (
-            <span className="combat-mini-tag">{m.combat_companion_bonus_badge()}</span>
-          )}
-          <span className="muted">
-            {m.combat_intangible_counter({
-              used: session.teams.defender.intangibleUsedThisRound,
-              max: intangibleMax,
+              remaining: snapshot.teams.defender.actionsRemaining,
+              max: snapshot.teams.defender.actionsMax,
             })}
           </span>
         </div>

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { COMBAT_STORAGE_KEY, MAX_COMBAT_LOG_ENTRIES } from '../../src/combat/constants/storage';
+import { COOLDOWN_PRESETS } from '../../src/combat/constants/rules';
+import {
+  COMBAT_STORAGE_KEY,
+  LEGACY_COMBAT_STORAGE_KEY,
+  MAX_COMBAT_LOG_ENTRIES,
+} from '../../src/combat/constants/storage';
 import { combatReducer } from '../../src/combat/engine/combatReducer';
 import {
   clearCombatSession,
@@ -23,13 +28,28 @@ function createMemoryStorage(): CombatStorageLike {
 }
 
 describe('combatStorage', () => {
-  it('saves and loads a combat session round-trip', () => {
+  it('saves and loads a v2 combat session round-trip', () => {
     const storage = createMemoryStorage();
     const draft = createDefaultSetupDraft();
-    const started = combatReducer(
+    let started = combatReducer(
       { session: null, undoStack: [] },
       { type: 'START_COMBAT', setup: draft },
     );
+    started = combatReducer(started, {
+      type: 'ADD_LOG_ENTRY',
+      entry: {
+        combatantId: 'slot-attacker-1',
+        skillKey: 'toppa',
+        skillName: 'Fūton: Toppa',
+        chCost: 30,
+        extraChCost: 0,
+        damageTaken: 0,
+        cooldownSpec: COOLDOWN_PRESETS.EVERY_3_ROUNDS,
+        consumesAction: true,
+        consumesIntTool: false,
+        isFleeAction: false,
+      },
+    });
 
     const saveRes = saveCombatSession(started.session, draft, storage);
     expect(saveRes.ok).toBe(true);
@@ -38,7 +58,8 @@ describe('combatStorage', () => {
     expect(loaded.recoveredFromCorruption).toBe(false);
     expect(loaded.errorCode).toBeNull();
     expect(loaded.session).not.toBeNull();
-    expect(loaded.session!.combatants).toHaveLength(2);
+    expect(loaded.session!.roster).toHaveLength(2);
+    expect(loaded.session!.entries).toHaveLength(1);
     expect(loaded.setupDraft.slots).toHaveLength(2);
   });
 
@@ -55,7 +76,53 @@ describe('combatStorage', () => {
     expect(wrongVersion.session).toBeNull();
   });
 
-  it('clamps oversized arrays and clears storage cleanly', () => {
+  it('migrates legacy v1 setupDraft slots cleanly and clears legacy key', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      LEGACY_COMBAT_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        setupDraft: {
+          slots: [
+            {
+              id: 'slot-attacker-1',
+              team: 'attacker',
+              name: 'Sasui',
+              maxVit: 2500,
+              maxCh: 775,
+              extraChMax: 100,
+              baseVel: 9,
+              intToolUsesMax: 3,
+            },
+            {
+              id: 'slot-defender-1',
+              team: 'defender',
+              name: 'Ark',
+              maxVit: 1825,
+              maxCh: 700,
+              extraChMax: 0,
+              baseVel: 8,
+              intToolUsesMax: 3,
+            },
+          ],
+          firstTurnInitiatorSlotId: 'slot-attacker-1',
+          startWithPrepRound: true,
+          initialTerrain: 'MUDDY',
+        },
+        session: { phase: 'active', round: 3 },
+      }),
+    );
+
+    const loaded = loadCombatSession(storage);
+    expect(loaded.recoveredFromCorruption).toBe(false);
+    expect(loaded.session).toBeNull();
+    expect(loaded.setupDraft.slots[0]!.name).toBe('Sasui');
+    expect(loaded.setupDraft.slots[0]!.maxVit).toBe(2500);
+    expect(loaded.setupDraft.firstTurnInitiatorSlotId).toBe('slot-attacker-1');
+    expect(storage.getItem(LEGACY_COMBAT_STORAGE_KEY)).toBeNull();
+  });
+
+  it('clamps oversized arrays, filters orphan log entries, and clears storage cleanly', () => {
     const storage = createMemoryStorage();
     const draft = createDefaultSetupDraft();
     const started = combatReducer(
@@ -63,31 +130,26 @@ describe('combatStorage', () => {
       { type: 'START_COMBAT', setup: draft },
     );
 
-    const oversizedLog = Array.from({ length: MAX_COMBAT_LOG_ENTRIES + 50 }, (_, i) => ({
+    const oversizedEntries = Array.from({ length: MAX_COMBAT_LOG_ENTRIES + 50 }, (_, i) => ({
       id: `log-${i}`,
       round: 1,
-      actorId: 'slot-attacker-1',
-      actorName: 'A',
-      targetId: null,
-      kind: 'SKILL' as const,
+      combatantId: i === MAX_COMBAT_LOG_ENTRIES + 49 ? 'unknown-id' : 'slot-attacker-1',
+      skillKey: 'skill',
       skillName: 'X'.repeat(300),
-      variantLabel: '',
-      resolution: 'NORMAL' as const,
-      actionsSpent: 1,
-      baseChakraCost: 0,
-      actualChakraCost: 0,
-      extraChakraSpent: 0,
-      damageDealtOrTaken: 0,
-      saigoBurnDamage: 0,
-      cooldownLabel: '',
-      notes: '',
-      affectsOpponent: false,
+      chCost: 0,
+      extraChCost: 0,
+      damageTaken: 0,
+      cooldownSpec: COOLDOWN_PRESETS.NONE,
+      endedAtRound: null,
+      consumesAction: true,
+      consumesIntTool: false,
+      isFleeAction: false,
     }));
 
-    saveCombatSession({ ...started.session!, log: oversizedLog }, draft, storage);
+    saveCombatSession({ ...started.session!, entries: oversizedEntries }, draft, storage);
     const loaded = loadCombatSession(storage);
-    expect(loaded.session!.log).toHaveLength(MAX_COMBAT_LOG_ENTRIES);
-    expect(loaded.session!.log[0]!.skillName.length).toBeLessThanOrEqual(140);
+    expect(loaded.session!.entries).toHaveLength(MAX_COMBAT_LOG_ENTRIES - 1);
+    expect(loaded.session!.entries[0]!.skillName.length).toBeLessThanOrEqual(140);
 
     const cleared = clearCombatSession(storage);
     expect(cleared.ok).toBe(true);

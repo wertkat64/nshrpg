@@ -1,41 +1,27 @@
 import type { CharacterTechnique, StatsMap } from '../../rules';
-import { TERRAIN_TYPES } from '../constants/rules';
+import { MAX_COMBATANTS_PER_TEAM } from '../constants/rules';
 import {
   COMBAT_STORAGE_KEY,
   COMBAT_STORAGE_SCHEMA_VERSION,
+  LEGACY_COMBAT_STORAGE_KEY,
+  MAX_COMBAT_INT_USES,
   MAX_COMBAT_LOG_ENTRIES,
-  MAX_COMBAT_PERCENT_VALUE,
-  MAX_COMBAT_PER_REF_VALUE,
+  MAX_COMBAT_ROUND,
   MAX_COMBAT_STAT_VALUE,
   MAX_COMBAT_TEXT_LENGTH,
   MAX_COMBAT_VEL_VALUE,
-  MAX_COMPLETED_ROUNDS,
-  MAX_COOLDOWNS_PER_COMBATANT,
-  MAX_STATUSES_PER_COMBATANT,
-  MAX_TOOLS_PER_COMBATANT,
   type CombatStorageErrorCode,
 } from '../constants/storage';
-import { createDefaultCombatTools } from '../constants/tools';
 import type {
-  ActiveStatusEffect,
-  CombatantState,
   CombatLogEntry,
-  CombatPhase,
-  CombatPosition,
-  CombatResolutionMode,
-  CombatRoundRecord,
   CombatSessionState,
   CombatSetupDraft,
   CombatSetupSlot,
+  CombatantRosterEntry,
   CooldownKind,
   CooldownSpec,
-  StatusCategory,
   StoredCombatEnvelope,
   TeamId,
-  TeamRoundState,
-  TerrainType,
-  TrackedCooldown,
-  CombatToolItem,
 } from '../types';
 
 export interface CombatStorageLike {
@@ -56,37 +42,12 @@ export interface CombatStorageSaveResult {
   readonly errorCode: CombatStorageErrorCode | null;
 }
 
-const TERRAIN_SET: ReadonlySet<string> = new Set<string>(TERRAIN_TYPES);
 const TEAM_SET: ReadonlySet<string> = new Set<string>(['attacker', 'defender']);
-const PHASE_SET: ReadonlySet<string> = new Set<string>(['setup', 'prep', 'active', 'finished']);
-const POSITION_SET: ReadonlySet<string> = new Set<string>(['GROUND', 'ELEVATED', 'FLYING']);
 const COOLDOWN_KIND_SET: ReadonlySet<string> = new Set<string>([
   'NONE',
-  'PER_ROUND',
   'INTERVAL_ROUNDS',
   'POST_EFFECT_ROUNDS',
   'PER_COMBAT',
-]);
-const STATUS_CATEGORY_SET: ReadonlySet<string> = new Set<string>([
-  'CROWD_CONTROL',
-  'INDIRECT_DAMAGE',
-  'ALTERED_STATE',
-  'BUFF',
-]);
-const LOG_KIND_SET: ReadonlySet<string> = new Set<string>([
-  'SKILL',
-  'TOOL',
-  'DAMAGE',
-  'HEAL',
-  'PASS_TURN',
-  'ROUND_START',
-  'STATUS',
-]);
-const RESOLUTION_SET: ReadonlySet<string> = new Set<string>([
-  'NORMAL',
-  'ANTICIPATED',
-  'NULLIFIED',
-  'REFLECTED',
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -139,17 +100,7 @@ export function createDefaultSetupSlot(
     maxCh: 500,
     extraChMax: 0,
     baseVel: 6,
-    resPercent: 0,
-    basePer: 3,
-    baseRef: 3,
-    equipmentSlotsMax: 2,
     intToolUsesMax: 3,
-    oneHandedSeals: false,
-    turnPriorityPassive: false,
-    turnPrioritySkill: false,
-    hasActiveCompanion: false,
-    companionName: '',
-    companionMaxVit: 0,
   };
 }
 
@@ -159,9 +110,7 @@ export function createDefaultSetupDraft(): CombatSetupDraft {
       createDefaultSetupSlot('attacker', 0),
       createDefaultSetupSlot('defender', 0),
     ],
-    startWithPrepRound: false,
     firstTurnInitiatorSlotId: null,
-    initialTerrain: 'NONE',
   };
 }
 
@@ -188,17 +137,7 @@ function sanitizeSetupSlot(raw: unknown, index: number): CombatSetupSlot | null 
     maxCh: clampInt(raw.maxCh, 0, MAX_COMBAT_STAT_VALUE, 500),
     extraChMax: clampInt(raw.extraChMax, 0, MAX_COMBAT_STAT_VALUE, 0),
     baseVel: clampInt(raw.baseVel, 0, MAX_COMBAT_VEL_VALUE, 6),
-    resPercent: clampInt(raw.resPercent, 0, MAX_COMBAT_PERCENT_VALUE, 0),
-    basePer: clampInt(raw.basePer, 0, MAX_COMBAT_PER_REF_VALUE, 3),
-    baseRef: clampInt(raw.baseRef, 0, MAX_COMBAT_PER_REF_VALUE, 3),
-    equipmentSlotsMax: clampInt(raw.equipmentSlotsMax, 1, 20, 2),
-    intToolUsesMax: clampInt(raw.intToolUsesMax, 0, 20, 3),
-    oneHandedSeals: clampBool(raw.oneHandedSeals, false),
-    turnPriorityPassive: clampBool(raw.turnPriorityPassive, false),
-    turnPrioritySkill: clampBool(raw.turnPrioritySkill, false),
-    hasActiveCompanion: clampBool(raw.hasActiveCompanion, false),
-    companionName: clampString(raw.companionName, ''),
-    companionMaxVit: clampInt(raw.companionMaxVit, 0, MAX_COMBAT_STAT_VALUE, 0),
+    intToolUsesMax: clampInt(raw.intToolUsesMax, 0, MAX_COMBAT_INT_USES, 3),
   };
 }
 
@@ -207,349 +146,206 @@ function sanitizeSetupDraft(raw: unknown): CombatSetupDraft {
     return createDefaultSetupDraft();
   }
   const rawSlots = Array.isArray(raw.slots) ? raw.slots.slice(0, 4) : [];
-  const slots = rawSlots
+  const parsedSlots = rawSlots
     .map((s, idx) => sanitizeSetupSlot(s, idx))
     .filter((s): s is CombatSetupSlot => s !== null);
 
+  const attackers = parsedSlots.filter((s) => s.team === 'attacker').slice(0, MAX_COMBATANTS_PER_TEAM);
+  const defenders = parsedSlots.filter((s) => s.team === 'defender').slice(0, MAX_COMBATANTS_PER_TEAM);
+  const slots =
+    attackers.length >= 1 && defenders.length >= 1
+      ? [...attackers, ...defenders]
+      : [...createDefaultSetupDraft().slots];
+
+  const initiatorRaw =
+    typeof raw.firstTurnInitiatorSlotId === 'string'
+      ? clampString(raw.firstTurnInitiatorSlotId)
+      : null;
+
   return {
-    slots: slots.length >= 2 ? slots : createDefaultSetupDraft().slots,
-    startWithPrepRound: clampBool(raw.startWithPrepRound, false),
+    slots,
     firstTurnInitiatorSlotId:
-      typeof raw.firstTurnInitiatorSlotId === 'string'
-        ? clampString(raw.firstTurnInitiatorSlotId)
-        : null,
-    initialTerrain: TERRAIN_SET.has(String(raw.initialTerrain))
-      ? (raw.initialTerrain as TerrainType)
-      : 'NONE',
+      initiatorRaw && slots.some((s) => s.id === initiatorRaw) ? initiatorRaw : null,
   };
 }
 
 function sanitizeCooldownSpec(raw: unknown): CooldownSpec {
   if (!isPlainRecord(raw)) {
-    return { kind: 'PER_ROUND', intervalRounds: 1, maxUsesPerCombat: null };
+    return { kind: 'NONE', intervalRounds: 0, maxUsesPerCombat: null };
   }
   const kind: CooldownKind = COOLDOWN_KIND_SET.has(String(raw.kind))
     ? (raw.kind as CooldownKind)
-    : 'PER_ROUND';
+    : 'NONE';
+  if (kind === 'NONE') {
+    return { kind: 'NONE', intervalRounds: 0, maxUsesPerCombat: null };
+  }
+  if (kind === 'PER_COMBAT') {
+    return {
+      kind: 'PER_COMBAT',
+      intervalRounds: 0,
+      maxUsesPerCombat:
+        typeof raw.maxUsesPerCombat === 'number' && Number.isFinite(raw.maxUsesPerCombat)
+          ? clampInt(raw.maxUsesPerCombat, 1, 99, 1)
+          : 1,
+    };
+  }
   return {
     kind,
-    intervalRounds: clampInt(raw.intervalRounds, 0, 20, 1),
-    maxUsesPerCombat:
-      typeof raw.maxUsesPerCombat === 'number' && Number.isFinite(raw.maxUsesPerCombat)
-        ? clampInt(raw.maxUsesPerCombat, 1, 99, 1)
-        : null,
+    intervalRounds: clampInt(raw.intervalRounds, 1, 20, 2),
+    maxUsesPerCombat: null,
   };
 }
 
-function sanitizeTrackedCooldown(raw: unknown, idx: number): TrackedCooldown | null {
-  if (!isPlainRecord(raw)) {
-    return null;
-  }
-  return {
-    id: clampString(raw.id, `cd-${idx}`),
-    skillKey: clampString(raw.skillKey, `skill-${idx}`),
-    skillName: clampString(raw.skillName, 'Skill'),
-    variantLabel: clampString(raw.variantLabel, ''),
-    spec: sanitizeCooldownSpec(raw.spec),
-    usedAtRound: clampInt(raw.usedAtRound, 0, 999, 1),
-    endedAtRound:
-      typeof raw.endedAtRound === 'number' && Number.isFinite(raw.endedAtRound)
-        ? clampInt(raw.endedAtRound, 0, 999, 1)
-        : null,
-    usesCount: clampInt(raw.usesCount, 1, 999, 1),
-  };
-}
-
-function sanitizeToolItem(raw: unknown, idx: number): CombatToolItem | null {
-  if (!isPlainRecord(raw)) {
-    return null;
-  }
-  const sizeRaw = clampInt(raw.sizeSlots, 0, 2, 0);
-  const sizeSlots = (sizeRaw === 0 || sizeRaw === 1 || sizeRaw === 2 ? sizeRaw : 0) as
-    | 0
-    | 1
-    | 2;
-  return {
-    id: clampString(raw.id, `tool-${idx}`),
-    name: clampString(raw.name, 'Tool'),
-    sizeSlots,
-    equipped: clampBool(raw.equipped, true),
-    chakraCost: clampInt(raw.chakraCost, 0, MAX_COMBAT_STAT_VALUE, 0),
-    consumesAction: clampBool(raw.consumesAction, true),
-    consumesIntPool: clampBool(raw.consumesIntPool, false),
-    usesRemaining:
-      typeof raw.usesRemaining === 'number' && Number.isFinite(raw.usesRemaining)
-        ? clampInt(raw.usesRemaining, 0, 999, 0)
-        : null,
-    maxUses:
-      typeof raw.maxUses === 'number' && Number.isFinite(raw.maxUses)
-        ? clampInt(raw.maxUses, 1, 999, 1)
-        : null,
-    isChakraBooster: clampBool(raw.isChakraBooster, false),
-  };
-}
-
-function sanitizeStatusEffect(raw: unknown, idx: number): ActiveStatusEffect | null {
-  if (!isPlainRecord(raw)) {
-    return null;
-  }
-  const category: StatusCategory = STATUS_CATEGORY_SET.has(String(raw.category))
-    ? (raw.category as StatusCategory)
-    : 'ALTERED_STATE';
-  return {
-    id: clampString(raw.id, `status-${idx}`),
-    name: clampString(raw.name, 'Status'),
-    category,
-    remainingActions:
-      typeof raw.remainingActions === 'number' && Number.isFinite(raw.remainingActions)
-        ? clampInt(raw.remainingActions, 0, 99, 2)
-        : null,
-    tickDamage: clampInt(raw.tickDamage, 0, MAX_COMBAT_STAT_VALUE, 0),
-    velModifier: clampInt(raw.velModifier, -50, 50, 0),
-    perModifier: clampInt(raw.perModifier, -50, 50, 0),
-    refModifier: clampInt(raw.refModifier, -50, 50, 0),
-  };
-}
-
-function sanitizeCombatant(raw: unknown, idx: number): CombatantState | null {
+function sanitizeRosterEntry(raw: unknown, idx: number): CombatantRosterEntry | null {
   if (!isPlainRecord(raw)) {
     return null;
   }
   const team: TeamId = TEAM_SET.has(String(raw.team)) ? (raw.team as TeamId) : 'attacker';
-  const maxVit = clampInt(raw.maxVit, 1, MAX_COMBAT_STAT_VALUE, 1000);
-  const maxCh = clampInt(raw.maxCh, 0, MAX_COMBAT_STAT_VALUE, 500);
-  const extraChMax = clampInt(raw.extraChMax, 0, MAX_COMBAT_STAT_VALUE, 0);
-  const disabledArmsRaw = clampInt(raw.disabledArms, 0, 2, 0);
-  const disabledLegsRaw = clampInt(raw.disabledLegs, 0, 2, 0);
-
-  const tools = Array.isArray(raw.tools)
-    ? raw.tools
-        .slice(0, MAX_TOOLS_PER_COMBATANT)
-        .map((t, i) => sanitizeToolItem(t, i))
-        .filter((t): t is CombatToolItem => t !== null)
-    : createDefaultCombatTools();
-
-  const cooldowns = Array.isArray(raw.cooldowns)
-    ? raw.cooldowns
-        .slice(0, MAX_COOLDOWNS_PER_COMBATANT)
-        .map((c, i) => sanitizeTrackedCooldown(c, i))
-        .filter((c): c is TrackedCooldown => c !== null)
-    : [];
-
-  const statuses = Array.isArray(raw.statuses)
-    ? raw.statuses
-        .slice(0, MAX_STATUSES_PER_COMBATANT)
-        .map((s, i) => sanitizeStatusEffect(s, i))
-        .filter((s): s is ActiveStatusEffect => s !== null)
-    : [];
-
-  const statusVal =
-    raw.status === 'active' || raw.status === 'defeated' || raw.status === 'fled'
-      ? raw.status
-      : 'active';
-
+  const id = clampString(raw.id, `combatant-${idx}`) || `combatant-${idx}`;
   return {
-    id: clampString(raw.id, `combatant-${idx}`),
+    id,
     team,
     joinOrder: clampInt(raw.joinOrder, 0, 99, idx),
-    joinedAtRound: clampInt(raw.joinedAtRound, 1, 999, 1),
     sourceCharacterId:
       typeof raw.sourceCharacterId === 'string'
         ? clampString(raw.sourceCharacterId)
         : null,
-    name: clampString(raw.name, `Shinobi ${idx + 1}`),
+    name: clampString(raw.name, `Shinobi ${idx + 1}`) || `Shinobi ${idx + 1}`,
     rankCode: clampString(raw.rankCode, 'GENIN'),
     stats: isPlainRecord(raw.stats) ? (raw.stats as unknown as StatsMap) : null,
     sheetTechniques: Array.isArray(raw.sheetTechniques)
       ? (raw.sheetTechniques.slice(0, 100) as CharacterTechnique[])
       : [],
-    maxVit,
-    currentVit: clampInt(raw.currentVit, 0, maxVit, maxVit),
-    totalDamageTaken: clampInt(raw.totalDamageTaken, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
-    unhealableDamageTaken: clampInt(
-      raw.unhealableDamageTaken,
-      0,
-      MAX_COMBAT_STAT_VALUE * 10,
-      0,
-    ),
-    barrierVit: clampInt(raw.barrierVit, 0, MAX_COMBAT_STAT_VALUE, 0),
-    passiveDefense: clampInt(raw.passiveDefense, 0, MAX_COMBAT_STAT_VALUE, 0),
-    maxCh,
-    currentCh: clampInt(raw.currentCh, 0, maxCh, maxCh),
-    totalChSpent: clampInt(raw.totalChSpent, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
-    extraChMax,
-    extraChRemaining: clampInt(raw.extraChRemaining, 0, extraChMax, extraChMax),
-    extraChSpent: clampInt(raw.extraChSpent, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
-    blockedChakra: clampInt(raw.blockedChakra, 0, MAX_COMBAT_STAT_VALUE, 0),
-    chakraBoosterUsed: clampBool(raw.chakraBoosterUsed, false),
-    activeChakraSkillName:
-      typeof raw.activeChakraSkillName === 'string'
-        ? clampString(raw.activeChakraSkillName)
-        : null,
+    maxVit: clampInt(raw.maxVit, 1, MAX_COMBAT_STAT_VALUE, 1200),
+    maxCh: clampInt(raw.maxCh, 0, MAX_COMBAT_STAT_VALUE, 500),
+    extraChMax: clampInt(raw.extraChMax, 0, MAX_COMBAT_STAT_VALUE, 0),
     baseVel: clampInt(raw.baseVel, 0, MAX_COMBAT_VEL_VALUE, 6),
-    evasionVelLost: clampInt(raw.evasionVelLost, 0, MAX_COMBAT_VEL_VALUE, 0),
-    movementTilesRemaining: clampInt(raw.movementTilesRemaining, 0, MAX_COMBAT_VEL_VALUE, 6),
-    resPercent: clampInt(raw.resPercent, 0, MAX_COMBAT_PERCENT_VALUE, 0),
-    basePer: clampInt(raw.basePer, 0, MAX_COMBAT_PER_REF_VALUE, 3),
-    baseRef: clampInt(raw.baseRef, 0, MAX_COMBAT_PER_REF_VALUE, 3),
-    oneHandedSeals: clampBool(raw.oneHandedSeals, false),
-    turnPriorityPassive: clampBool(raw.turnPriorityPassive, false),
-    turnPrioritySkill: clampBool(raw.turnPrioritySkill, false),
-    position: POSITION_SET.has(String(raw.position))
-      ? (raw.position as CombatPosition)
-      : 'GROUND',
-    disabledArms: disabledArmsRaw as 0 | 1 | 2,
-    disabledLegs: disabledLegsRaw as 0 | 1 | 2,
-    hasActiveCompanion: clampBool(raw.hasActiveCompanion, false),
-    companionName: clampString(raw.companionName, ''),
-    companionVit: clampInt(raw.companionVit, 0, MAX_COMBAT_STAT_VALUE, 0),
-    companionMaxVit: clampInt(raw.companionMaxVit, 0, MAX_COMBAT_STAT_VALUE, 0),
-    status: statusVal,
-    hasRevivedInCombat: clampBool(raw.hasRevivedInCombat, false),
-    ccImmuneUntilOwnTurnEnd: clampBool(raw.ccImmuneUntilOwnTurnEnd, false),
+    intToolUsesMax: clampInt(raw.intToolUsesMax, 0, MAX_COMBAT_INT_USES, 3),
     startedSoloVsMultiple: clampBool(raw.startedSoloVsMultiple, false),
-    hadAllyJoinMidCombat: clampBool(raw.hadAllyJoinMidCombat, false),
-    zeroOneChUsedThisRound: clampInt(raw.zeroOneChUsedThisRound, 0, 20, 0),
-    ncaUsedThisTurn: clampBool(raw.ncaUsedThisTurn, false),
-    highPerRef56UsedThisRound: clampInt(raw.highPerRef56UsedThisRound, 0, 20, 0),
-    highPerRef4UsedThisRound: clampInt(raw.highPerRef4UsedThisRound, 0, 20, 0),
-    equipmentSlotsMax: clampInt(raw.equipmentSlotsMax, 1, 20, 2),
-    intToolUsesMax: clampInt(raw.intToolUsesMax, 0, 20, 3),
-    intToolUsesRemaining: clampInt(raw.intToolUsesRemaining, 0, 20, 3),
-    tools,
-    cooldowns,
-    statuses,
   };
 }
 
-function sanitizeTeamRoundState(raw: unknown): TeamRoundState {
-  if (!isPlainRecord(raw)) {
-    return {
-      actionsMax: 3,
-      actionsRemaining: 3,
-      companionBonusRemaining: 0,
-      companionActionsUsedThisRound: 0,
-      intangibleUsedThisRound: 0,
-    };
-  }
-  const actionsMax = clampInt(raw.actionsMax, 1, 10, 3);
-  const compBonus = clampInt(raw.companionBonusRemaining, 0, 1, 0) as 0 | 1;
-  return {
-    actionsMax,
-    actionsRemaining: clampInt(raw.actionsRemaining, 0, actionsMax, actionsMax),
-    companionBonusRemaining: compBonus,
-    companionActionsUsedThisRound: clampInt(raw.companionActionsUsedThisRound, 0, 10, 0),
-    intangibleUsedThisRound: clampInt(raw.intangibleUsedThisRound, 0, 10, 0),
-  };
-}
-
-function sanitizeLogEntry(raw: unknown, idx: number): CombatLogEntry | null {
+function sanitizeLogEntry(
+  raw: unknown,
+  idx: number,
+  validCombatantIds: ReadonlySet<string>,
+  maxRound: number,
+): CombatLogEntry | null {
   if (!isPlainRecord(raw)) {
     return null;
   }
-  const kind = LOG_KIND_SET.has(String(raw.kind))
-    ? (raw.kind as CombatLogEntry['kind'])
-    : 'SKILL';
-  const resolution: CombatResolutionMode = RESOLUTION_SET.has(String(raw.resolution))
-    ? (raw.resolution as CombatResolutionMode)
-    : 'NORMAL';
+  const combatantId = clampString(raw.combatantId, '');
+  if (!combatantId || !validCombatantIds.has(combatantId)) {
+    return null;
+  }
+  const skillName = clampString(raw.skillName, '').trim();
+  if (!skillName) {
+    return null;
+  }
+  const skillKey =
+    clampString(raw.skillKey, '').trim() || skillName.toLowerCase().replace(/\s+/g, ' ');
+  const cooldownSpec = sanitizeCooldownSpec(raw.cooldownSpec);
+
   return {
-    id: clampString(raw.id, `log-${idx}`),
-    round: clampInt(raw.round, 0, 999, 1),
-    actorId: clampString(raw.actorId, ''),
-    actorName: clampString(raw.actorName, ''),
-    targetId: typeof raw.targetId === 'string' ? clampString(raw.targetId) : null,
-    kind,
-    skillName: clampString(raw.skillName, ''),
-    variantLabel: clampString(raw.variantLabel, ''),
-    resolution,
-    actionsSpent: clampInt(raw.actionsSpent, 0, 10, 0),
-    baseChakraCost: clampInt(raw.baseChakraCost, 0, MAX_COMBAT_STAT_VALUE, 0),
-    actualChakraCost: clampInt(raw.actualChakraCost, 0, MAX_COMBAT_STAT_VALUE, 0),
-    extraChakraSpent: clampInt(raw.extraChakraSpent, 0, MAX_COMBAT_STAT_VALUE, 0),
-    damageDealtOrTaken: clampInt(raw.damageDealtOrTaken, 0, MAX_COMBAT_STAT_VALUE, 0),
-    saigoBurnDamage: clampInt(raw.saigoBurnDamage, 0, MAX_COMBAT_STAT_VALUE, 0),
-    cooldownLabel: clampString(raw.cooldownLabel, ''),
-    notes: clampString(raw.notes, ''),
-    affectsOpponent: clampBool(raw.affectsOpponent, false),
+    id: clampString(raw.id, `log-${idx}`) || `log-${idx}`,
+    round: clampInt(raw.round, 1, maxRound, 1),
+    combatantId,
+    skillKey,
+    skillName,
+    chCost: clampInt(raw.chCost, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
+    extraChCost: clampInt(raw.extraChCost, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
+    damageTaken: clampInt(raw.damageTaken, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
+    cooldownSpec,
+    endedAtRound:
+      cooldownSpec.kind === 'POST_EFFECT_ROUNDS' &&
+      typeof raw.endedAtRound === 'number' &&
+      Number.isFinite(raw.endedAtRound)
+        ? clampInt(raw.endedAtRound, 1, maxRound, 1)
+        : null,
+    consumesAction: clampBool(raw.consumesAction, true),
+    consumesIntTool: clampBool(raw.consumesIntTool, false),
+    isFleeAction: clampBool(raw.isFleeAction, false),
   };
 }
 
 function sanitizeSession(raw: unknown): CombatSessionState | null {
-  if (raw === null || raw === undefined) {
+  if (raw === null || raw === undefined || !isPlainRecord(raw)) {
     return null;
   }
-  if (!isPlainRecord(raw)) {
-    return null;
-  }
-  const combatants = Array.isArray(raw.combatants)
-    ? raw.combatants
+
+  const parsedRoster = Array.isArray(raw.roster)
+    ? raw.roster
         .slice(0, 4)
-        .map((c, idx) => sanitizeCombatant(c, idx))
-        .filter((c): c is CombatantState => c !== null)
+        .map((c, idx) => sanitizeRosterEntry(c, idx))
+        .filter((c): c is CombatantRosterEntry => c !== null)
     : [];
 
-  if (combatants.length < 2) {
+  const attackers = parsedRoster.filter((r) => r.team === 'attacker').slice(0, MAX_COMBATANTS_PER_TEAM);
+  const defenders = parsedRoster.filter((r) => r.team === 'defender').slice(0, MAX_COMBATANTS_PER_TEAM);
+  if (attackers.length < 1 || defenders.length < 1) {
     return null;
   }
 
-  const phase: CombatPhase = PHASE_SET.has(String(raw.phase))
-    ? (raw.phase as CombatPhase)
-    : 'active';
+  const roster = [...attackers, ...defenders];
+  const validIds = new Set(roster.map((r) => r.id));
+  const round = clampInt(raw.round, 1, MAX_COMBAT_ROUND, 1);
 
-  const turnOrder = Array.isArray(raw.turnOrder)
-    ? raw.turnOrder
+  const rawOrder = Array.isArray(raw.roundTurnOrder)
+    ? raw.roundTurnOrder
         .filter((id): id is string => typeof id === 'string')
         .map((id) => clampString(id))
-    : combatants.map((c) => c.id);
-
-  const completedRounds: CombatRoundRecord[] = Array.isArray(raw.completedRounds)
-    ? raw.completedRounds
-        .slice(0, MAX_COMPLETED_ROUNDS)
-        .filter(isPlainRecord)
-        .map((r, i) => ({
-          round: clampInt(r.round, 1, 999, i + 1),
-          countedForCooldown: clampBool(r.countedForCooldown, true),
-        }))
+        .filter((id) => validIds.has(id))
     : [];
+  const roundTurnOrder = rawOrder.length > 0 ? rawOrder : roster.map((r) => r.id);
 
-  const log = Array.isArray(raw.log)
-    ? raw.log
+  const entries = Array.isArray(raw.entries)
+    ? raw.entries
         .slice(-MAX_COMBAT_LOG_ENTRIES)
-        .map((e, i) => sanitizeLogEntry(e, i))
+        .map((e, i) => sanitizeLogEntry(e, i, validIds, round))
         .filter((e): e is CombatLogEntry => e !== null)
     : [];
 
-  const teamsRaw = isPlainRecord(raw.teams) ? raw.teams : {};
+  const initiatorRaw =
+    typeof raw.firstTurnInitiatorId === 'string'
+      ? clampString(raw.firstTurnInitiatorId)
+      : null;
 
   return {
-    phase,
-    round: clampInt(raw.round, 0, 999, 1),
+    round,
     firstTurnInitiatorId:
-      typeof raw.firstTurnInitiatorId === 'string'
-        ? clampString(raw.firstTurnInitiatorId)
-        : null,
-    turnOrder,
+      initiatorRaw && validIds.has(initiatorRaw) ? initiatorRaw : null,
+    roundTurnOrder,
     activeTurnIndex: clampInt(
       raw.activeTurnIndex,
       0,
-      Math.max(0, turnOrder.length - 1),
+      Math.max(0, roundTurnOrder.length - 1),
       0,
     ),
-    roundHadOpponentInteraction: clampBool(raw.roundHadOpponentInteraction, false),
-    consecutiveInactiveRounds: clampInt(raw.consecutiveInactiveRounds, 0, 99, 0),
-    completedRounds,
-    terrain: TERRAIN_SET.has(String(raw.terrain))
-      ? (raw.terrain as TerrainType)
-      : 'NONE',
-    terrainRemainingRounds: clampInt(raw.terrainRemainingRounds, 0, 20, 0),
-    teams: {
-      attacker: sanitizeTeamRoundState(teamsRaw.attacker),
-      defender: sanitizeTeamRoundState(teamsRaw.defender),
-    },
-    combatants,
-    log,
+    roster,
+    entries,
   };
+}
+
+function tryMigrateLegacyV1(storage: CombatStorageLike): CombatSetupDraft | null {
+  try {
+    const legacyText = storage.getItem(LEGACY_COMBAT_STORAGE_KEY);
+    if (!legacyText || legacyText.trim() === '') {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(legacyText);
+    storage.removeItem(LEGACY_COMBAT_STORAGE_KEY);
+    if (!isPlainRecord(parsed)) {
+      return null;
+    }
+    return sanitizeSetupDraft(parsed.setupDraft);
+  } catch {
+    try {
+      storage.removeItem(LEGACY_COMBAT_STORAGE_KEY);
+    } catch {
+      // Ignore cleanup failures on restricted storage.
+    }
+    return null;
+  }
 }
 
 export function loadCombatSession(
@@ -577,9 +373,10 @@ export function loadCombatSession(
   }
 
   if (rawText === null || rawText.trim() === '') {
+    const migratedSetup = tryMigrateLegacyV1(storage);
     return {
       session: null,
-      setupDraft: createDefaultSetupDraft(),
+      setupDraft: migratedSetup ?? createDefaultSetupDraft(),
       recoveredFromCorruption: false,
       errorCode: null,
     };

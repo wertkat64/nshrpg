@@ -1,6 +1,5 @@
 import { MAX_STORED_CHARACTERS, type StorageErrorCode } from '../characters/constants/storage';
 import type { CatalogAvailability } from '../catalog/types';
-import type { DamageNature, ElementType, TerrainType } from '../combat/types';
 import { m } from '../paraglide/messages';
 import {
   MAX_FORMULA_DEPTH,
@@ -283,59 +282,4 @@ export function translateNinjaRankDisplay(value: string): string {
     return m.ninja_rank_independent();
   }
   return value;
-}
-
-export function translateTerrainType(terrain: TerrainType): string {
-  switch (terrain) {
-    case 'NONE':
-      return m.combat_terrain_none();
-    case 'DESTROYED':
-      return m.combat_terrain_destroyed();
-    case 'ELEVATED':
-      return m.combat_terrain_elevated();
-    case 'WET':
-      return m.combat_terrain_wet();
-    case 'FLOODED':
-      return m.combat_terrain_flooded();
-    case 'SUBMERGED':
-      return m.combat_terrain_submerged();
-    case 'FIRE':
-      return m.combat_terrain_fire();
-    case 'MUDDY':
-      return m.combat_terrain_muddy();
-    case 'TURBULENCE':
-      return m.combat_terrain_turbulence();
-  }
-}
-
-export function translateElementType(element: ElementType): string {
-  switch (element) {
-    case 'NONE':
-      return m.combat_elem_none();
-    case 'KATON':
-      return m.combat_elem_katon();
-    case 'SUITON':
-      return m.combat_elem_suiton();
-    case 'FUUTON':
-      return m.combat_elem_fuuton();
-    case 'RAITON':
-      return m.combat_elem_raiton();
-    case 'DOTON':
-      return m.combat_elem_doton();
-  }
-}
-
-export function translateDamageNature(nature: DamageNature): string {
-  switch (nature) {
-    case 'TANGIBLE':
-      return m.combat_nature_tangible();
-    case 'INTERNAL':
-      return m.combat_nature_internal();
-    case 'INTANGIBLE':
-      return m.combat_nature_intangible();
-    case 'MENTAL':
-      return m.combat_nature_mental();
-    case 'INDIRECT':
-      return m.combat_nature_indirect();
-  }
 }
