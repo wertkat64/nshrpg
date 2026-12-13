@@ -1,0 +1,105 @@
+                       KYODAI PANDA - PANDA GIGANTE
+
+
+
+
+Kyodai Panda (だいゆうびょう, Panda Gigante)
+Tiene la apariencia de un oso panda de gran tamaño, extremidades y orejas negras y torso blanco. Por todo su
+cuerpo hay grietas que indican la dureza de su cuerpo, no siendo blando como los pandas normales. Le
+caracteriza un cinturón y una especie de pequeña coleta negras. Tiene dientes afilados, una serie
+de perforaciones, dos en su espalda y tres en su cabeza.
+
+STATS del Kuchiyose
+
+    ●​   TIPO: Limitado
+    ●​   TAMAÑO: Mediano
+    ●​   SHINTAI: 6
+    ●​   VITALIDAD: 1500
+    ●​   INT: 1
+    ●​   FUE: 5
+    ●​   PER: 2
+    ●​   REF: 2
+    ●​   RESISTENCIA: 20%
+
+Kyodai Panda se desplaza junto al usuario y se considera que ocupa Área 3 sobre él. Si el terreno está inundado
+o se transita por casillas de agua profunda, la invocación desaparecerá automáticamente. Es posible utilizar
+Kinobori no Waza o Suimen Hokou no Waza junto al Kuchiyose para ignorar condiciones del terreno.
+
+Al invocar al Kuchiyose, el usuario puede considerarse montado sobre el Kyodai Panda. Mientras esté montado,
+obtiene +1 casilla de desplazamiento y pasará a posición elevada, dejando de tener contacto con la superficie
+del suelo.
+
+Una vez por ronda, el usuario puede descender al suelo o montarse en el Kuchiyose, pero no puede realizar
+ambas acciones en la misma ronda. - No consume acción y no cuenta dentro del límite de habilidades sin
+consumo de acción. No cuenta dentro del conteo de las acciones de 0/1 CH.
+                                PANDA NO KEN - PUÑO DEL PANDA
+
+                                                          Taijutsu
+
+
+                                                                Alcance 1, Área 1
+    Rango B              Ofensivo         No requiere sellos                             25 CH   Requisitos: -
+                                                                sobre el objetivo
+
+
+
+Puño del Panda (熊猫の拳 Panda no Ken) es una técnica de taijutsu que
+consiste en lanzar un golpe directo concentrando todo el peso del cuerpo sobre
+los nudillos. La fuerza del impacto comprime el aire en el instante del contacto,
+generando una presión capaz de hundir armaduras y dejar mareado al
+oponente.
+
+Efectos: Daña 700.
+
+    -​   Aturde por 1 acción.
+    -​   Desorienta durante 2 acciones.
+    -​   Reduce un 15% las defensas externas e internas hasta Rango B.
+
+Aclaraciones:
+
+    -​   Si el objetivo es derrotado por esta habilidad entonces perderá -1 Shintai adicional.
+                     PANDA NO TOSSHIN - EMBESTIDA DEL GRAN PANDA
+
+                                                        Taijutsu
+
+
+    Rango B             Ofensivo        No requiere sellos     Área Frontal 5x5   35 CH   Requisitos: -
+
+
+
+
+Embestida del Gran Panda (熊猫の突進 Panda no Tosshin) es una técnica de
+taijutsu que consiste en aprovechar el enorme tamaño y peso del panda para
+lanzarse en una veloz carrera frontal contra el objetivo. Al convertir todo su
+cuerpo en una masa imparable de músculo, el impacto es capaz de arrollar al
+oponente, romper su equilibrio y enviarlo violentamente hacia atrás.
+
+Efectos: Daña 800.
+
+    -​   Empuja 3 casillas.
+    -​   Derriba al oponente si posee menos de 4.5 FUE
+    -​   Reduce un 15% las defensas externas e internas hasta Rango B.
+
+Aclaraciones:
+     -​ Si el objetivo es derrotado por esta habilidad entonces perderá -1 Shintai adicional.
+     -​ Si el usuario se encuentra encima de Kyoudai Panda entonces tendrá que moverse las casillas
+         correspondientes del alcance de la habilidad.
+                           KYOJUU NO PANDA - REFUGIO DEL PANDA
+
+                                                          Taijutsu
+
+
+    Rango B              Defensivo        No requiere sellos     Área Frontal 5x1         25 CH          Requisitos: -
+
+
+
+
+Refugio del Panda (巨獣のパンダ Kyojū no Panda) es una técnica de
+invocación que hace aparecer un panda gigante frente al usuario,
+utilizando su enorme cuerpo como un escudo viviente para resguardar a
+uno o varios aliados de ataques enemigos. Su gran tamaño y resistencia
+le permiten absorber impactos y proporcionar una sólida cobertura
+durante el combate.
+
+Efectos: Genera una defensa externa degradable con valor de 700.
+

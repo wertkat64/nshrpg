@@ -1,0 +1,93 @@
+                                               CLAN YUKI
+
+
+
+
+Yuki Ichizoku (雪一族, Clan Yuki)
+
+El Clan Yuki es una renombrada familia de shinobis originaria del País del Agua, conocida por su dominio del
+Kekkei Genkai Hyōton (Elemento Hielo). Sin embargo, el temor y la ignorancia llevaron a que su linaje fuera
+perseguido, obligando a sus miembros a vivir en la clandestinidad para sobrevivir. A pesar de ello, aquellos que
+heredan esta habilidad innata son capaces de manipular el hielo con una maestría sin igual, fusionando el
+Elemento Agua y el Elemento Viento para crear formaciones gélidas de extraordinaria belleza y letalidad.
+
+Los descendientes del Clan Yuki son reconocidos por su afinidad con el entorno helado y su capacidad para
+adaptarse al combate tanto a distancia como en enfrentamientos cerrados. Sus técnicas permiten controlar la
+temperatura del campo de batalla, ralentizando a sus oponentes y dominando la lucha con ataques precisos y
+estratégicos.
+
+Características
+
+     -​    El Clan Yuki escala con Ninjutsu (NIN), Sellos Manuales (SM) y Agilidad (AGI).
+
+     -​    [KATATEIN]: El usuario sólo requiere un brazo para realizar sellos manuales de técnicas de Hyouton.
+
+Afinidad
+
+     -​    Kekkei Genkai Hyouton: El usuario ha heredado la habilidad de fusionar dos elementos, formando un
+           tercero. Debido a esto, obtiene los elementos Suiton, Fuuton y Hyouton.
+
+     -​    El Elemento Hyouton realmente brilla a la hora de congelar. Se considera fuerte contra el Suiton.
+
+     -​    El Elemento Hyouton es susceptible a cambios abruptos de temperatura, por lo que se considera débil
+           ante el Katon y sus derivados.
+                                  YUKI SENBON - MIL AGUJAS DE NIEVE
+                                                                 Daño Base:​        Tamaño:​
+        Rango C         Arma Ofensiva      Arma Arrojadiza                                     Requisitos: -
+                                                                    325             Pequeño
+
+
+
+Mil Agujas de Nieve (Yuki Senbon 雪千本) son el arma característica del Clan
+Yuki, consistentes en finas agujas diseñadas para ser lanzadas con gran velocidad
+y precisión. Más que infligir daño directo, están orientadas a incapacitar al
+enemigo, alcanzando puntos de presión, articulaciones o zonas clave del flujo de
+chakra para entumecer extremidades, restringir movimientos y crear
+oportunidades durante el combate.
+
+Efectos: El usuario obtiene este arma en reemplazo de Senbon (Listado de
+Armas). Adquiere los diferentes usos expuestos a continuación:
+
+   -​      Los ataques realizados con esta arma provocan una hemorragia del 10%
+           del daño causado por 1 acción e inhabilitan una extremidad durante 1
+           acción.
+                     SENBON SATSUJIN - DANZA MORTAL DE SENBON
+
+                                                  Shurikenjutsu, Bukijutsu
+
+
+    Rango C         Ofensivo / CombO      No requiere sellos     Alcance Variable     Coste Variable   Requisitos: 3 AGI
+
+
+
+
+Danza Mortal de Senbon (Senbon Satsujin 千本殺陣) es una técnica en la que el
+usuario ejecuta una rápida secuencia de lanzamientos, liberando una lluvia de
+senbon con gran precisión. Las agujas rodean al enemigo y lo atacan desde
+múltiples ángulos, dificultando su reacción y aumentando las posibilidades de
+alcanzar puntos vitales o de presión.
+
+Efectos: Posee dos modos de uso:
+
+Uso 1 (Ofensivo): Daña (TAI * 0,6) + (AGI * 0,6) + (ARMA * 0,25).
+
+    -​   El alcance en este modo de un único ataque es de Área Frontal 3x5.
+    -​   Requiere 2 REF para reaccionar.
+    -​   Consume 25 CH.
+
+Uso 2 (Combo): Combo de 2 ataques que daña (TAI * 0,5) + (AGI * 0,5) + (ARMA *
+0,25).
+
+    -​   El alcance del combo será Alcance 5.
+    -​   Si el usuario posee 4.5 AGI puede decidir si realizar el combo con 3
+         ataques. - Un uso cada 3 rondas.
+    -​   Cada ataque del combo puede ser dirigido a un objetivo diferente.
+    -​   Un uso cada 2 rondas.
+    -​   Consume 35 CH.
+
+ Aclaraciones:​
+
+    -​   Requiere ser utilizada con un Senbon (de cualquier tipo).
+    -​   Es posible utilizar los diferentes usos de esta técnica en la misma ronda.
+    -​   Requiere de una mano.
+

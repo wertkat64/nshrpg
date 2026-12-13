@@ -1,0 +1,55 @@
+                                               KENJUTSU
+
+
+
+
+El Kenjutsu es la disciplina dedicada al dominio de la espada en el mundo shinobi, combinando precisión,
+velocidad y estrategia en cada golpe. A diferencia del combate cuerpo a cuerpo del Taijutsu, el Kenjutsu se basa
+en la destreza con armas blancas, especialmente katanas, nodachis y otras espadas tradicionales utilizadas por los
+shinobi.
+
+Características:
+
+     ●​   Velocidad y Precisión – Los ataques de Kenjutsu son rápidos y letales, buscando acabar con el enemigo
+          en el menor tiempo posible con cortes precisos.
+     ●​   Fluidez y Técnica – Requiere movimientos elegantes y calculados, con una ejecución impecable para
+          mantener el ritmo del combate.
+     ●​   Adaptabilidad y Estrategia – Puede combinarse con Ninjutsu o Taijutsu, permitiendo a los espadachines
+          desarrollar estilos únicos y técnicas personalizadas.
+                                       SHOMEN – CORTE FRONTAL
+    Rango E              Ofensivo             Kenjutsu             Alcance 1            No-Elemental            0 CH
+
+
+Corte frontal directo, dirigido a la cabeza o torso. Es un ataque basado en la fuerza bruta y velocidad para incapacitar al
+oponente.
+
+Efectos: Daña en función de la siguiente fórmula a elección del usuario:
+
+Fuerza: (ARMA * 0,3) + (FUE * 0,3) + (TAI * 0,4)
+Agilidad: (ARMA * 0,3) + (AGI * 0,3) + (TAI * 0,4)
+
+     -​   Si el usuario posee 4.5 FUE o 4.5 AGI, reduce un 10% las defensas internas.
+
+Aclaraciones:​
+
+
+     -​   Requiere Arma de Filo compatible con Kenjutsu.
+
+
+
+                                HIDARI UKE – BLOQUEO IZQUIERDO
+    Rango E              Defensivo            Kenjutsu               Propio             No-Elemental            0 CH
+
+
+Desviación del ataque con un movimiento hacia la izquierda, aprovechando el filo de la katana para redirigir la energía
+del golpe.
+
+Efectos: Genera una defensa interna que escala en función de la siguiente fórmula a elección del usuario:
+
+Fuerza: (ARMA * 0,3) + (FUE * 0,3) + (TAI * 0,4)
+Agilidad: (ARMA * 0,3) + (AGI * 0,3) + (TAI * 0,4)
+
+Aclaraciones:​
+
+     -​   Requiere Arma de Filo compatible con Kenjutsu.
+

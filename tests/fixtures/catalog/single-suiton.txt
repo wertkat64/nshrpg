@@ -1,0 +1,46 @@
+         SUITON MIZUAME NABARA - ELEMENTO AGUA, CAMPO DE JARABE
+                              ATRAPANTE
+                                                         Ninjutsu
+
+
+                        Ofensivo /                                                                   Requisitos: 3 NIN y
+    Rango C                                Requiere Sellos      Área Frontal 5x5      30 CH
+                       Anticipación                                                                       2.5 SM
+
+
+
+Elemento Agua: Campo de Jarabe Atrapante (Suiton: Mizuame Nabara 水
+遁・水飴拿原) es una técnica de Elemento Agua que permite al usuario
+expulsar por la boca una gran cantidad de agua de elevada viscosidad,
+extendiéndola sobre el terreno. El líquido posee propiedades altamente
+adhesivas, transformando la zona afectada en una trampa capaz de dificultar
+el desplazamiento e inmovilizar a cualquier persona que entre en contacto
+con ella.
+
+Efectos: Posee dos modos de uso:
+
+Uso 1 (Ofensivo): Inmoviliza al oponente durante 3 acciones. Si el oponente
+posee 3 FUE o más, tan sólo inmoviliza 2 acciones.
+
+    -​    El área se mantendrá con un líquido pegajoso hasta el inicio del
+          próximo turno propio del usuario. Si se pisa el área, se recibirán
+          los efectos de esta habilidad nuevamente.
+    -​    Tras las primeras 2 acciones se podrá utilizar Suimen Hokou no
+          Waza para poder ignorar los efectos de esta habilidad, sino señalar
+          cuando haga efecto la inmovilización.
+    -​    Un uso cada 3 rondas una vez finalizan sus efectos.
+
+Uso 2 (Anticipación): Es posible utilizar esta habilidad como anticipación o
+anticipación de movimiento con todos los efectos mencionados
+anteriormente.
+
+    -​    Si el objetivo queda inmovilizado, el usuario tendrá una acción ofensiva de interferencia de hasta Rango B
+          para atacar al objetivo inmovilizado. Esta acción de interferencia puede ser ejecutada por un aliado y podrá
+          desplazarse por líquido pegajoso utilizando Suimen Hokou no Waza inmediatamente.
+    -​    Un uso por combate.
+
+Aclaraciones:​
+
+    -​    Esta habilidad no afecta al usuario.
+    -​    Los objetivos deben estar en contacto con la superficie.
+

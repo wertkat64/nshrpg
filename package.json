@@ -1,0 +1,31 @@
+{
+  "name": "nshrpg",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "i18n:compile": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --strategy globalVariable baseLocale --no-emit-git-ignore",
+    "catalog:import": "node scripts/import-catalog.mjs",
+    "dev": "vite",
+    "build": "pnpm run i18n:compile && tsc -p tsconfig.json && vite build",
+    "preview": "vite preview",
+    "typecheck": "pnpm run i18n:compile && tsc -p tsconfig.json",
+    "test:unit": "pnpm run i18n:compile && vitest run",
+    "test:e2e": "playwright test",
+    "test": "pnpm run test:unit && pnpm run test:e2e"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@inlang/paraglide-js": "^3.5.1",
+    "@playwright/test": "^1.66.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

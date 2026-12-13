@@ -1,0 +1,25 @@
+                                                 BOUSHURIKEN
+                                                                                   Tamaño:​   Requisitos: ​
+    Rango B            Arma de Filo       Arma Arrojadiza   Daño Base: 325
+                                                                                   Pequeña
+
+
+
+Los Boushuriken son agujas cilíndricas, cuadradas o hexagonales de hierro
+que poseen uno o ambos lados con punta. Es un arma fácil de ocultar entre
+las ropas y perfecta para asesinatos o ataques sigilosos.
+
+Efectos: Los ataques realizados con esta arma:
+
+    -​   Reduce un 15% las defensas internas de hasta Rango B.
+    -​   Provoca una hemorragia del 10% del daño causado durante 2
+         acciones.
+    -​   Efecto adicional: Añade +1 PER a un ataque
+         Bukijutsu/Shurikenjutsu que no sea de contacto (mínimo 3 PER,
+         máximo 4 PER). - Un uso por combate.
+
+
+Aclaraciones:
+
+    -​   Se considera Shuriken/Senbon para técnicas de Bukijutsu (Armas Arrojadizas).
+

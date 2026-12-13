@@ -1,0 +1,15 @@
+node_modules/
+dist/
+src/paraglide/
+project.inlang/cache/
+test-results/
+playwright-report/
+blob-report/
+.wertsito/
+.env*
+*.log
+.DS_Store
+imports/raw/
+imports/*.md
+imports/*.log
+imports/tmp/
