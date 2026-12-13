@@ -4,6 +4,7 @@ import { paraglideVitePlugin } from '@inlang/paraglide-js';
 import { DEV_HOST, DEV_PORT } from './src/constants.ts';
 
 export default defineConfig({
+  base: './',
   plugins: [
     paraglideVitePlugin({
       project: './project.inlang',
