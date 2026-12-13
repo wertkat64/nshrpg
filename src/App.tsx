@@ -176,12 +176,7 @@ export function App() {
               maxVit: calc.derived.vit,
               maxCh: calc.derived.ch,
               baseVel: calc.derived.speed,
-              resPercent: calc.derived.resPercent,
-              basePer: calc.derived.per,
-              baseRef: calc.derived.ref,
-              equipmentSlotsMax: calc.specialEffects.equipmentSlots,
               intToolUsesMax: calc.specialEffects.supplementaryItems,
-              oneHandedSeals: calc.specialEffects.oneHandedSeals,
             }
           : slot,
       );
@@ -412,9 +407,7 @@ export function App() {
               data-testid={APP_TEST_IDS.tabCombat}
               onClick={() => setActiveTab('combat')}
             >
-              {combatState.session !== null &&
-              (combatState.session.phase === 'active' ||
-                combatState.session.phase === 'prep')
+              {combatState.session !== null
                 ? m.tab_combat_active({ round: combatState.session.round })
                 : m.tab_combat()}
             </button>

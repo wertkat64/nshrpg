@@ -1,32 +1,22 @@
 import './styles/combat.css';
 
 export type {
-  ActiveStatusEffect,
-  CombatantState,
-  CombatAngleCoverage,
-  CombatDefenseMode,
+  CombatantRosterEntry,
+  CombatantStatus,
   CombatLogEntry,
-  CombatPhase,
-  CombatPosition,
-  CombatResolutionMode,
-  CombatRoundRecord,
   CombatSessionState,
   CombatSetupDraft,
   CombatSetupSlot,
   CombatStateWithUndo,
-  CombatToolItem,
   CooldownKind,
+  CooldownPresetKey,
   CooldownSpec,
-  DamageCalculationBreakdown,
-  DamageCalculationInput,
-  DamageNature,
-  ElementType,
-  StatusCategory,
+  DerivedActiveCooldown,
+  DerivedCombatantState,
+  DerivedCombatSnapshot,
+  DerivedTeamRoundState,
   StoredCombatEnvelope,
   TeamId,
-  TeamRoundState,
-  TerrainType,
-  TrackedCooldown,
 } from './types';
 
 export { COMBAT_TEST_IDS } from './constants/ui';
@@ -34,23 +24,44 @@ export { COMBAT_TEST_IDS } from './constants/ui';
 export {
   combatReducer,
   type CombatAction,
+  type CombatLogEntryDraft,
 } from './engine/combatReducer';
 
 export {
   evaluateCooldownStatus,
   extractCatalogCooldownPresets,
   formatCooldownSpecShort,
+  presetKeyToSpec,
+  specToPresetKey,
 } from './engine/cooldowns';
 
-export { calculateClashAndDamage } from './engine/damage';
+export {
+  deriveCombatSnapshot,
+  getSkillCooldownWarning,
+  type SkillCooldownWarning,
+  type SkillCooldownWarningCode,
+} from './engine/deriveCombatState';
 
 export {
-  computeEffectivePer,
-  computeEffectiveRef,
-  computeEffectiveVel,
+  ESSENTIAL_ACTIONS,
+  getEssentialActionLabel,
+  inferFromCatalogTechnique,
+  inferFromEssentialAction,
+  inferFromSheetTechnique,
+  inferFromToolPreset,
+  searchSkillSuggestions,
+  type EssentialActionKey,
+  type EssentialActionPreset,
+  type InferredSkillDefaults,
+  type SkillSuggestion,
+  type SkillSuggestionSource,
+} from './engine/skillInference';
+
+export {
   computeTeamActionsMax,
   computeTurnOrder,
   computeZeroOneChMax,
+  countActiveByTeam,
   isAtemporalCombat,
 } from './engine/turnOrder';
 

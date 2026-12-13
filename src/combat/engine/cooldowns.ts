@@ -1,4 +1,5 @@
-import type { CombatRoundRecord, CooldownSpec, TrackedCooldown } from '../types';
+import { COOLDOWN_PRESETS } from '../constants/rules';
+import type { CooldownPresetKey, CooldownSpec } from '../types';
 
 export interface CooldownEvaluation {
   readonly isAvailable: boolean;
@@ -33,28 +34,21 @@ function parseSpanishCount(token: string): number | null {
   return SPANISH_NUMBERS[normalized] ?? null;
 }
 
-function countQualifyingRoundsSince(
-  completedRounds: readonly CombatRoundRecord[],
-  sinceRound: number,
-): number {
-  let count = 0;
-  for (const record of completedRounds) {
-    if (record.round >= sinceRound && record.countedForCooldown) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
 /**
- * Evaluates a tracked cooldown under NSHRPG Rules 2.6, 3.1.3, and 3.3.3.
+ * Evaluates a skill cooldown using direct round math (R1 + 2R -> R3, etc.).
  */
 export function evaluateCooldownStatus(
-  cd: TrackedCooldown,
+  params: {
+    readonly spec: CooldownSpec;
+    readonly usedAtRound: number;
+    readonly endedAtRound: number | null;
+    readonly usesCount: number;
+  },
   currentRound: number,
-  completedRounds: readonly CombatRoundRecord[],
 ): CooldownEvaluation {
-  switch (cd.spec.kind) {
+  const { spec, usedAtRound, endedAtRound, usesCount } = params;
+
+  switch (spec.kind) {
     case 'NONE':
       return {
         isAvailable: true,
@@ -65,8 +59,8 @@ export function evaluateCooldownStatus(
       };
 
     case 'PER_COMBAT': {
-      const maxUses = cd.spec.maxUsesPerCombat ?? 1;
-      if (cd.usesCount >= maxUses) {
+      const maxUses = spec.maxUsesPerCombat ?? 1;
+      if (usesCount >= maxUses) {
         return {
           isAvailable: false,
           isSustainedActive: false,
@@ -75,7 +69,7 @@ export function evaluateCooldownStatus(
           availableAtRound: null,
         };
       }
-      if (cd.usedAtRound >= currentRound) {
+      if (usedAtRound >= currentRound) {
         return {
           isAvailable: false,
           isSustainedActive: false,
@@ -93,50 +87,30 @@ export function evaluateCooldownStatus(
       };
     }
 
-    case 'PER_ROUND': {
-      if (cd.usedAtRound < currentRound) {
-        return {
-          isAvailable: true,
-          isSustainedActive: false,
-          isExhausted: false,
-          roundsRemaining: 0,
-          availableAtRound: currentRound,
-        };
-      }
-      return {
-        isAvailable: false,
-        isSustainedActive: false,
-        isExhausted: false,
-        roundsRemaining: 1,
-        availableAtRound: currentRound + 1,
-      };
-    }
-
     case 'INTERVAL_ROUNDS': {
-      const interval = Math.max(1, cd.spec.intervalRounds);
-      const elapsed = countQualifyingRoundsSince(completedRounds, cd.usedAtRound);
-      if (elapsed >= interval) {
+      const interval = Math.max(1, spec.intervalRounds);
+      const availableAtRound = usedAtRound + interval;
+      if (currentRound >= availableAtRound) {
         return {
           isAvailable: true,
           isSustainedActive: false,
           isExhausted: false,
           roundsRemaining: 0,
-          availableAtRound: currentRound,
+          availableAtRound,
         };
       }
-      const remaining = interval - elapsed;
       return {
         isAvailable: false,
         isSustainedActive: false,
         isExhausted: false,
-        roundsRemaining: remaining,
-        availableAtRound: currentRound + remaining,
+        roundsRemaining: availableAtRound - currentRound,
+        availableAtRound,
       };
     }
 
     case 'POST_EFFECT_ROUNDS': {
-      const interval = Math.max(1, cd.spec.intervalRounds);
-      if (cd.endedAtRound === null) {
+      const interval = Math.max(1, spec.intervalRounds);
+      if (endedAtRound === null) {
         return {
           isAvailable: false,
           isSustainedActive: true,
@@ -145,23 +119,22 @@ export function evaluateCooldownStatus(
           availableAtRound: null,
         };
       }
-      const elapsed = countQualifyingRoundsSince(completedRounds, cd.endedAtRound);
-      if (elapsed >= interval) {
+      const availableAtRound = endedAtRound + interval;
+      if (currentRound >= availableAtRound) {
         return {
           isAvailable: true,
           isSustainedActive: false,
           isExhausted: false,
           roundsRemaining: 0,
-          availableAtRound: currentRound,
+          availableAtRound,
         };
       }
-      const remaining = interval - elapsed;
       return {
         isAvailable: false,
         isSustainedActive: false,
         isExhausted: false,
-        roundsRemaining: remaining,
-        availableAtRound: currentRound + remaining,
+        roundsRemaining: availableAtRound - currentRound,
+        availableAtRound,
       };
     }
   }
@@ -170,9 +143,7 @@ export function evaluateCooldownStatus(
 export function formatCooldownSpecShort(spec: CooldownSpec): string {
   switch (spec.kind) {
     case 'NONE':
-      return '0R';
-    case 'PER_ROUND':
-      return '1R';
+      return '—';
     case 'INTERVAL_ROUNDS':
       return `${spec.intervalRounds}R`;
     case 'POST_EFFECT_ROUNDS':
@@ -180,6 +151,25 @@ export function formatCooldownSpecShort(spec: CooldownSpec): string {
     case 'PER_COMBAT':
       return `${spec.maxUsesPerCombat ?? 1}xC`;
   }
+}
+
+export function specToPresetKey(spec: CooldownSpec): CooldownPresetKey {
+  if (spec.kind === 'NONE') return 'NONE';
+  if (spec.kind === 'INTERVAL_ROUNDS') {
+    if (spec.intervalRounds === 2) return 'EVERY_2_ROUNDS';
+    if (spec.intervalRounds === 3) return 'EVERY_3_ROUNDS';
+    if (spec.intervalRounds >= 4) return 'EVERY_4_ROUNDS';
+    return 'EVERY_2_ROUNDS';
+  }
+  if (spec.kind === 'POST_EFFECT_ROUNDS') {
+    if (spec.intervalRounds >= 3) return 'POST_EFFECT_3_ROUNDS';
+    return 'POST_EFFECT_2_ROUNDS';
+  }
+  return (spec.maxUsesPerCombat ?? 1) >= 2 ? 'TWICE_PER_COMBAT' : 'ONCE_PER_COMBAT';
+}
+
+export function presetKeyToSpec(key: CooldownPresetKey): CooldownSpec {
+  return COOLDOWN_PRESETS[key];
 }
 
 /**
@@ -254,17 +244,6 @@ export function extractCatalogCooldownPresets(
       kind: 'PER_COMBAT',
       intervalRounds: 0,
       maxUsesPerCombat: 1,
-    });
-  }
-
-  // 5. Explicit multi-use per round
-  const multiPerRoundRegex =
-    /\b(?:dos|tres|cuatro|\d+)\s+(?:usos|veces)\s+por\s+ronda\b|sin\s+l[ií]mite\s+de\s+usos/i;
-  if (multiPerRoundRegex.test(normalized)) {
-    addUnique('0R', {
-      kind: 'NONE',
-      intervalRounds: 0,
-      maxUsesPerCombat: null,
     });
   }
 

@@ -18,8 +18,6 @@ export {
 } from './I18nProvider';
 export {
   translateCatalogAvailability,
-  translateDamageNature,
-  translateElementType,
   translateFormulaError,
   translateMarkdownError,
   translateMarkdownWarning,
@@ -32,7 +30,6 @@ export {
   translateTechniqueCategory,
   translateTechniqueEffectType,
   translateTechniqueRank,
-  translateTerrainType,
   translateValidationIssue,
 } from './translators';
 export { getLocalizedMarkdownTemplate, getMarkdownLabels } from './markdownLabels';
