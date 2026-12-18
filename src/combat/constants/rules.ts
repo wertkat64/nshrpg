@@ -9,6 +9,7 @@ export const GROUP_COMBAT_TEAM_ACTIONS = 5;
 
 export const BASE_ZERO_ONE_CH_LIMIT = 2;
 export const SOLO_VS_MULTIPLE_BONUS_ZERO_ONE_CH = 2;
+export const MAX_NCA_PER_ROUND = 1;
 
 export const ATEMPORAL_CH_RATIO_THRESHOLD = 0.25;
 

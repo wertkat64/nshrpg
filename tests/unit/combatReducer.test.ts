@@ -180,4 +180,143 @@ describe('combatReducer', () => {
     expect(state.session?.round).toBe(3);
     expect(state.session?.roundTurnOrder).toEqual(['def-1']);
   });
+
+  it('reorders log entries within a round and across rounds, recalculating actions and supporting UNDO', () => {
+    let state: CombatStateWithUndo = combatReducer(
+      { session: null, undoStack: [] },
+      { type: 'START_COMBAT', setup: makeSetup({ firstTurnInitiatorSlotId: 'atk-1' }) },
+    );
+
+    state = combatReducer(state, {
+      type: 'ADD_LOG_ENTRY',
+      entry: {
+        combatantId: 'atk-1',
+        skillKey: 'skill-a',
+        skillName: 'Skill A',
+        chCost: 20,
+        extraChCost: 0,
+        damageTaken: 0,
+        cooldownSpec: COOLDOWN_PRESETS.NONE,
+        consumesAction: true,
+        consumesIntTool: false,
+        isFleeAction: false,
+      },
+    });
+    state = combatReducer(state, {
+      type: 'ADD_LOG_ENTRY',
+      entry: {
+        combatantId: 'atk-1',
+        skillKey: 'skill-b',
+        skillName: 'Skill B',
+        chCost: 10,
+        extraChCost: 0,
+        damageTaken: 0,
+        cooldownSpec: COOLDOWN_PRESETS.EVERY_2_ROUNDS,
+        consumesAction: true,
+        consumesIntTool: false,
+        isFleeAction: false,
+      },
+    });
+
+    const idA = state.session!.entries[0]!.id;
+    const idB = state.session!.entries[1]!.id;
+
+    // Reorder within Round 1: move Skill B before Skill A
+    state = combatReducer(state, {
+      type: 'REORDER_LOG_ENTRY',
+      entryId: idB,
+      targetRound: 1,
+      targetIndexInRound: 0,
+    });
+    expect(state.session!.entries.map((e) => e.id)).toEqual([idB, idA]);
+
+    // Advance to Round 2
+    state = combatReducer(state, { type: 'PASS_TURN' });
+    state = combatReducer(state, { type: 'PASS_TURN' });
+    expect(state.session!.round).toBe(2);
+    expect(deriveCombatSnapshot(state.session!).teams.attacker.actionsRemaining).toBe(3);
+
+    // Drag Skill B from Round 1 to Round 2 -> R2 actions drop to 2/3, CD becomes R2 -> R4
+    state = combatReducer(state, {
+      type: 'REORDER_LOG_ENTRY',
+      entryId: idB,
+      targetRound: 2,
+      targetIndexInRound: 0,
+    });
+    const movedB = state.session!.entries.find((e) => e.id === idB)!;
+    expect(movedB.round).toBe(2);
+    const snapAfterMove = deriveCombatSnapshot(state.session!);
+    expect(snapAfterMove.teams.attacker.actionsRemaining).toBe(2);
+    expect(snapAfterMove.combatantsById['atk-1']!.activeCooldowns[0]?.availableAtRound).toBe(4);
+
+    // Undo restores Skill B back to Round 1
+    state = combatReducer(state, { type: 'UNDO' });
+    expect(state.session!.entries.find((e) => e.id === idB)!.round).toBe(1);
+    expect(deriveCombatSnapshot(state.session!).teams.attacker.actionsRemaining).toBe(3);
+  });
+
+  it('supports stacked combo tokens and ending a sustained cooldown on a specific tokenId', () => {
+    let state: CombatStateWithUndo = combatReducer(
+      { session: null, undoStack: [] },
+      { type: 'START_COMBAT', setup: makeSetup() },
+    );
+
+    state = combatReducer(state, {
+      type: 'ADD_LOG_ENTRY',
+      entry: {
+        combatantId: 'atk-1',
+        skillKey: 'essential:defend',
+        skillName: '',
+        tokens: [
+          {
+            id: 'tok-def',
+            skillKey: 'essential:defend',
+            label: 'Defender / Bloqueo',
+            kind: 'essential',
+            chCost: 0,
+            cooldownSpec: COOLDOWN_PRESETS.NONE,
+            endedAtRound: null,
+            consumesAction: false,
+            consumesIntTool: false,
+            isFleeAction: false,
+          },
+          {
+            id: 'tok-armor',
+            skillKey: 'armor',
+            label: 'Armadura',
+            kind: 'skill',
+            chCost: 30,
+            cooldownSpec: COOLDOWN_PRESETS.POST_EFFECT_2_ROUNDS,
+            endedAtRound: null,
+            consumesAction: false,
+            consumesIntTool: false,
+            isFleeAction: false,
+          },
+        ],
+        chCost: 30,
+        extraChCost: 0,
+        damageTaken: 0,
+        cooldownSpec: COOLDOWN_PRESETS.NONE,
+        consumesAction: false,
+        consumesIntTool: false,
+        isFleeAction: false,
+      },
+    });
+
+    const entry = state.session!.entries[0]!;
+    expect(entry.skillName).toBe('Defender / Bloqueo + Armadura');
+    expect(entry.tokens).toHaveLength(2);
+
+    state = combatReducer(state, {
+      type: 'END_SUSTAINED_COOLDOWN',
+      entryId: entry.id,
+      tokenId: 'tok-armor',
+    });
+    const snap = deriveCombatSnapshot(state.session!);
+    expect(snap.combatantsById['atk-1']!.activeCooldowns[0]).toMatchObject({
+      tokenId: 'tok-armor',
+      isSustainedActive: false,
+      availableAtRound: 3,
+    });
+  });
 });

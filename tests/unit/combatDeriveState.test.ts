@@ -298,4 +298,180 @@ describe('combatDeriveState (SUMIF engine)', () => {
       getSkillCooldownWarning(atk, 'other', 'Other', session.entries, 1),
     ).toBeNull();
   });
+
+  it('tracks passives, per-combat uses, and per-token cooldowns on combo entries (e.g. Defender + Joubu)', () => {
+    const roster = makeRoster();
+    const session: CombatSessionState = {
+      round: 1,
+      firstTurnInitiatorId: null,
+      roundTurnOrder: ['def-1', 'atk-1'],
+      activeTurnIndex: 0,
+      roster,
+      entries: [
+        makeEntry({
+          id: 'e-combo',
+          round: 1,
+          combatantId: 'atk-1',
+          skillKey: 'essential:defend',
+          skillName: 'Defender / Bloqueo + Joubu',
+          tokens: [
+            {
+              id: 't1',
+              skillKey: 'essential:defend',
+              label: 'Defender / Bloqueo',
+              kind: 'essential',
+              chCost: 0,
+              cooldownSpec: COOLDOWN_PRESETS.NONE,
+              endedAtRound: null,
+              consumesAction: false,
+              consumesIntTool: false,
+              isFleeAction: false,
+            },
+            {
+              id: 't2',
+              skillKey: 'sheet-joubu',
+              label: 'Joubu',
+              kind: 'passive',
+              chCost: 0,
+              cooldownSpec: COOLDOWN_PRESETS.ONCE_PER_COMBAT,
+              endedAtRound: null,
+              consumesAction: false,
+              consumesIntTool: false,
+              isFleeAction: false,
+            },
+          ],
+          chCost: 0,
+          consumesAction: false,
+          consumesIntTool: false,
+        }),
+      ],
+    };
+
+    const snap = deriveCombatSnapshot(session);
+    const atk = snap.combatantsById['atk-1']!;
+    expect(snap.teams.attacker.actionsRemaining).toBe(3);
+    expect(atk.activeCooldowns).toHaveLength(1);
+    expect(atk.activeCooldowns[0]).toMatchObject({
+      skillKey: 'sheet-joubu',
+      skillName: 'Joubu',
+      isExhausted: true,
+    });
+    expect(atk.trackedUses).toHaveLength(1);
+    expect(atk.trackedUses[0]).toMatchObject({
+      key: 'sheet-joubu',
+      label: 'Joubu',
+      kind: 'passive',
+      usesCount: 1,
+      maxUsesPerCombat: 1,
+      isExhausted: true,
+    });
+    expect(
+      getSkillCooldownWarning(atk, 'sheet-joubu', 'Joubu', session.entries, 1)?.code,
+    ).toBe('EXHAUSTED');
+  });
+
+  it('tracks 1/round NCA quota per combatant in their own round while passives, defenses, and damage stay free', () => {
+    const roster = makeRoster();
+    const session: CombatSessionState = {
+      round: 1,
+      firstTurnInitiatorId: null,
+      roundTurnOrder: ['def-1', 'atk-1'],
+      activeTurnIndex: 0,
+      roster,
+      entries: [
+        makeEntry({
+          id: 'e-passive',
+          round: 1,
+          combatantId: 'atk-1',
+          skillKey: 'sheet-joubu',
+          skillName: 'Joubu',
+          chCost: 0,
+          consumesAction: false,
+          consumesNca: false,
+        }),
+        makeEntry({
+          id: 'e-dmg',
+          round: 1,
+          combatantId: 'atk-1',
+          skillKey: 'essential:take-damage',
+          skillName: 'Recibe daño',
+          chCost: 0,
+          damageTaken: 100,
+          consumesAction: false,
+          consumesNca: false,
+        }),
+        makeEntry({
+          id: 'e-nca',
+          round: 1,
+          combatantId: 'atk-1',
+          skillKey: 'tool-kibaku-fuuda',
+          skillName: 'Kibaku Fūda',
+          chCost: 1,
+          consumesAction: false,
+          consumesNca: true,
+          consumesIntTool: true,
+        }),
+      ],
+    };
+
+    const snapR1 = deriveCombatSnapshot(session);
+    expect(snapR1.teams.attacker.actionsRemaining).toBe(3);
+    expect(snapR1.combatantsById['atk-1']!.ncaUsed).toBe(1);
+    expect(snapR1.combatantsById['atk-1']!.ncaRemaining).toBe(0);
+    expect(snapR1.combatantsById['def-1']!.ncaRemaining).toBe(1);
+
+    // Next round resets per-round NCA quota back to 1/1
+    const snapR2 = deriveCombatSnapshot({ ...session, round: 2 });
+    expect(snapR2.combatantsById['atk-1']!.ncaUsed).toBe(0);
+    expect(snapR2.combatantsById['atk-1']!.ncaRemaining).toBe(1);
+  });
+
+  it('applies healing chronologically, clamps VIT at maxVit without overheal buffer, and restores VIT on edit', () => {
+    const roster = makeRoster(); // def-1 has maxVit 2500
+    const session: CombatSessionState = {
+      round: 3,
+      firstTurnInitiatorId: null,
+      roundTurnOrder: ['def-1', 'atk-1'],
+      activeTurnIndex: 0,
+      roster,
+      entries: [
+        makeEntry({
+          id: 'e1',
+          round: 1,
+          combatantId: 'def-1',
+          skillKey: 'essential:take-damage',
+          skillName: 'Recibe daño',
+          chCost: 0,
+          damageTaken: 400,
+          consumesAction: false,
+        }),
+        makeEntry({
+          id: 'e2',
+          round: 2,
+          combatantId: 'def-1',
+          skillKey: 'general/iryo-ninjutsu/shousen-no-jutsu',
+          skillName: 'Shousen no Jutsu',
+          chCost: 30,
+          damageTaken: 0,
+          healAmount: 650, // Overheals 2100 + 650 -> clamps at 2500
+          consumesAction: true,
+        }),
+        makeEntry({
+          id: 'e3',
+          round: 3,
+          combatantId: 'def-1',
+          skillKey: 'essential:take-damage',
+          skillName: 'Recibe daño',
+          chCost: 0,
+          damageTaken: 300, // 2500 - 300 = 2200 (not 2450!)
+          consumesAction: false,
+        }),
+      ],
+    };
+
+    const snap = deriveCombatSnapshot(session);
+    expect(snap.combatantsById['def-1']!.currentVit).toBe(2200);
+    expect(snap.combatantsById['def-1']!.totalHealingReceived).toBe(650);
+    expect(snap.combatantsById['def-1']!.currentCh).toBe(745);
+  });
 });

@@ -74,7 +74,20 @@ describe('combatSkillInference', () => {
       effectType: 'UTILITY',
       description: '[NCA] Activa aura. No consume acción.',
     });
-    expect(inferFromCatalogTechnique(ncaTech).consumesAction).toBe(false);
+    expect(inferFromCatalogTechnique(ncaTech)).toMatchObject({
+      consumesAction: false,
+      consumesNca: true,
+    });
+
+    const defensiveNcaTech = makeCatalogTech({
+      id: 'general/test/def-nca',
+      effectType: 'DEFENSE',
+      description: '[NCA] Escudo reactivo. No consume acción.',
+    });
+    expect(inferFromCatalogTechnique(defensiveNcaTech)).toMatchObject({
+      consumesAction: false,
+      consumesNca: false,
+    });
 
     const passiveTech = makeCatalogTech({
       id: 'general/test/passive',
@@ -82,7 +95,10 @@ describe('combatSkillInference', () => {
       effectType: 'UTILITY',
       description: 'Pasiva permanente.',
     });
-    expect(inferFromCatalogTechnique(passiveTech).consumesAction).toBe(false);
+    expect(inferFromCatalogTechnique(passiveTech)).toMatchObject({
+      consumesAction: false,
+      consumesNca: false,
+    });
   });
 
   it('infers consumesIntTool=true for [Usos INT] tools and supplementary catalog items', () => {
@@ -176,6 +192,75 @@ describe('combatSkillInference', () => {
     expect(resultsKemuri[0]).toMatchObject({
       source: 'tool',
       label: 'Kemuridama',
+    });
+  });
+
+  it('tags passive sheet techniques as tokenKind=passive and strips leading * or + in queries', () => {
+    const joubu = {
+      kind: 'custom' as const,
+      id: 'passive-joubu',
+      name: 'Joubu',
+      category: 'PASSIVE' as const,
+      rank: 'D' as const,
+      chakraCost: '',
+      effectType: 'UTILITY' as const,
+      formula: '',
+      description: 'Habilidad pasiva.',
+    };
+    expect(inferFromSheetTechnique(joubu, null)).toMatchObject({
+      skillName: 'Joubu',
+      tokenKind: 'passive',
+      consumesAction: false,
+    });
+
+    const defendResults = searchSkillSuggestions({
+      query: '*defender',
+      combatant: { sheetTechniques: [joubu], isSaigoLowCh: false },
+      catalogIndex: null,
+      locale: 'es',
+    });
+    expect(defendResults[0]).toMatchObject({
+      source: 'essential',
+      label: 'Defender / Bloqueo',
+    });
+
+    const joubuResults = searchSkillSuggestions({
+      query: '+ joub',
+      combatant: { sheetTechniques: [joubu], isSaigoLowCh: false },
+      catalogIndex: null,
+      locale: 'es',
+    });
+    expect(joubuResults[0]).toMatchObject({
+      source: 'sheet',
+      label: 'Joubu',
+    });
+  });
+
+  it('detects healing skills like Shousen no Jutsu and pre-evaluates heal amount from combatant stats', () => {
+    const shousen = makeCatalogTech({
+      id: 'general/iryo-ninjutsu/shousen-no-jutsu',
+      name: 'SHOUSEN NO JUTSU - TÉCNICA DE LA PALMA MÍSTICA',
+      branch: 'Iryō Ninjutsu',
+      effectType: 'UTILITY',
+      types: ['Suplementario'],
+      chakraCostNumber: 30,
+      formulas: [{ label: null, expression: 'INT * 1.3', raw: 'INT * 1,3', evaluable: true }],
+      description: 'Cura heridas mediante chakra médico.',
+    });
+    const stats = {
+      NIN: 3,
+      TAI: 2,
+      GEN: 1,
+      INT: 5,
+      FUE: 2,
+      AGI: 3,
+      SM: 3,
+      ESTAMINA: 3,
+    };
+    expect(inferFromCatalogTechnique(shousen, false, stats)).toMatchObject({
+      chCost: 30,
+      isHealingSkill: true,
+      suggestedHealAmount: 650,
     });
   });
 });

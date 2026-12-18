@@ -10,13 +10,16 @@ import {
   MAX_COMBAT_STAT_VALUE,
   MAX_COMBAT_TEXT_LENGTH,
   MAX_COMBAT_VEL_VALUE,
+  MAX_TOKENS_PER_ENTRY,
   type CombatStorageErrorCode,
 } from '../constants/storage';
 import type {
   CombatLogEntry,
+  CombatLogToken,
   CombatSessionState,
   CombatSetupDraft,
   CombatSetupSlot,
+  CombatTokenKind,
   CombatantRosterEntry,
   CooldownKind,
   CooldownSpec,
@@ -48,6 +51,13 @@ const COOLDOWN_KIND_SET: ReadonlySet<string> = new Set<string>([
   'INTERVAL_ROUNDS',
   'POST_EFFECT_ROUNDS',
   'PER_COMBAT',
+]);
+const TOKEN_KIND_SET: ReadonlySet<string> = new Set<string>([
+  'skill',
+  'passive',
+  'tool',
+  'essential',
+  'custom',
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -225,6 +235,45 @@ function sanitizeRosterEntry(raw: unknown, idx: number): CombatantRosterEntry | 
   };
 }
 
+function sanitizeLogToken(
+  raw: unknown,
+  idx: number,
+  maxRound: number,
+): CombatLogToken | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const label = clampString(raw.label, '').trim();
+  if (!label) {
+    return null;
+  }
+  const skillKey =
+    clampString(raw.skillKey, '').trim() || label.toLowerCase().replace(/\s+/g, ' ');
+  const kind: CombatTokenKind = TOKEN_KIND_SET.has(String(raw.kind))
+    ? (raw.kind as CombatTokenKind)
+    : 'custom';
+  const cooldownSpec = sanitizeCooldownSpec(raw.cooldownSpec);
+
+  return {
+    id: clampString(raw.id, `tok-${idx}`) || `tok-${idx}`,
+    skillKey,
+    label,
+    kind,
+    chCost: clampInt(raw.chCost, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
+    cooldownSpec,
+    endedAtRound:
+      cooldownSpec.kind === 'POST_EFFECT_ROUNDS' &&
+      typeof raw.endedAtRound === 'number' &&
+      Number.isFinite(raw.endedAtRound)
+        ? clampInt(raw.endedAtRound, 1, maxRound, 1)
+        : null,
+    consumesAction: clampBool(raw.consumesAction, true),
+    consumesNca: clampBool(raw.consumesNca, false),
+    consumesIntTool: clampBool(raw.consumesIntTool, false),
+    isFleeAction: clampBool(raw.isFleeAction, false),
+  };
+}
+
 function sanitizeLogEntry(
   raw: unknown,
   idx: number,
@@ -238,13 +287,27 @@ function sanitizeLogEntry(
   if (!combatantId || !validCombatantIds.has(combatantId)) {
     return null;
   }
-  const skillName = clampString(raw.skillName, '').trim();
+  const parsedTokens = Array.isArray(raw.tokens)
+    ? raw.tokens
+        .slice(0, MAX_TOKENS_PER_ENTRY)
+        .map((t, tIdx) => sanitizeLogToken(t, tIdx, maxRound))
+        .filter((t): t is CombatLogToken => t !== null)
+    : [];
+  const tokens = parsedTokens.length > 0 ? parsedTokens : undefined;
+
+  const skillName =
+    clampString(raw.skillName, '').trim() ||
+    (tokens ? tokens.map((t) => t.label).join(' + ').slice(0, MAX_COMBAT_TEXT_LENGTH) : '');
   if (!skillName) {
     return null;
   }
   const skillKey =
-    clampString(raw.skillKey, '').trim() || skillName.toLowerCase().replace(/\s+/g, ' ');
+    clampString(raw.skillKey, '').trim() ||
+    tokens?.[0]?.skillKey ||
+    skillName.toLowerCase().replace(/\s+/g, ' ');
   const cooldownSpec = sanitizeCooldownSpec(raw.cooldownSpec);
+
+  const healAmount = clampInt(raw.healAmount, 0, MAX_COMBAT_STAT_VALUE * 10, 0);
 
   return {
     id: clampString(raw.id, `log-${idx}`) || `log-${idx}`,
@@ -252,9 +315,11 @@ function sanitizeLogEntry(
     combatantId,
     skillKey,
     skillName,
+    ...(tokens ? { tokens } : {}),
     chCost: clampInt(raw.chCost, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
     extraChCost: clampInt(raw.extraChCost, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
     damageTaken: clampInt(raw.damageTaken, 0, MAX_COMBAT_STAT_VALUE * 10, 0),
+    ...(healAmount > 0 ? { healAmount } : {}),
     cooldownSpec,
     endedAtRound:
       cooldownSpec.kind === 'POST_EFFECT_ROUNDS' &&
@@ -263,6 +328,7 @@ function sanitizeLogEntry(
         ? clampInt(raw.endedAtRound, 1, maxRound, 1)
         : null,
     consumesAction: clampBool(raw.consumesAction, true),
+    consumesNca: clampBool(raw.consumesNca, false),
     consumesIntTool: clampBool(raw.consumesIntTool, false),
     isFleeAction: clampBool(raw.isFleeAction, false),
   };
