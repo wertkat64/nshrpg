@@ -1,13 +1,17 @@
-import { SAIGO_LOW_CH_THRESHOLD } from '../constants/rules';
+import { MAX_NCA_PER_ROUND, SAIGO_LOW_CH_THRESHOLD } from '../constants/rules';
 import type {
   CombatLogEntry,
+  CombatLogToken,
   CombatSessionState,
+  CombatTokenKind,
   CombatantRosterEntry,
   CombatantStatus,
+  CooldownSpec,
   DerivedActiveCooldown,
   DerivedCombatSnapshot,
   DerivedCombatantState,
   DerivedTeamRoundState,
+  DerivedTrackedUse,
   TeamId,
 } from '../types';
 import { evaluateCooldownStatus } from './cooldowns';
@@ -41,45 +45,92 @@ function wasCombatantActiveAtRoundStart(
   if (combatant.maxVit <= 0) {
     return false;
   }
-  let priorDamage = 0;
-  for (const entry of entries) {
-    if (entry.combatantId !== combatant.id || entry.round >= round) {
-      continue;
-    }
+  const priorOwnEntries = entries
+    .filter((e) => e.combatantId === combatant.id && e.round < round)
+    .sort((a, b) => a.round - b.round);
+
+  let vit = combatant.maxVit;
+  for (const entry of priorOwnEntries) {
     if (entry.isFleeAction) {
       return false;
     }
-    priorDamage += entry.damageTaken;
+    const heal = entry.healAmount ?? 0;
+    vit = Math.min(combatant.maxVit, Math.max(0, vit - entry.damageTaken + heal));
   }
-  return priorDamage < combatant.maxVit;
+  return vit > 0;
+}
+
+interface EffectiveSkillUse {
+  readonly entryId: string;
+  readonly tokenId?: string;
+  readonly round: number;
+  readonly skillKey: string;
+  readonly label: string;
+  readonly kind: CombatTokenKind;
+  readonly cooldownSpec: CooldownSpec;
+  readonly endedAtRound: number | null;
+  readonly consumesAction: boolean;
+  readonly consumesIntTool: boolean;
+}
+
+function expandEntryUses(entry: CombatLogEntry): readonly EffectiveSkillUse[] {
+  if (entry.tokens && entry.tokens.length > 0) {
+    return entry.tokens.map((tok: CombatLogToken) => ({
+      entryId: entry.id,
+      tokenId: tok.id,
+      round: entry.round,
+      skillKey: tok.skillKey,
+      label: tok.label,
+      kind: tok.kind,
+      cooldownSpec: tok.cooldownSpec,
+      endedAtRound: tok.endedAtRound,
+      consumesAction: tok.consumesAction,
+      consumesIntTool: tok.consumesIntTool,
+    }));
+  }
+  return [
+    {
+      entryId: entry.id,
+      round: entry.round,
+      skillKey: entry.skillKey,
+      label: entry.skillName,
+      kind: entry.consumesIntTool ? 'tool' : 'skill',
+      cooldownSpec: entry.cooldownSpec,
+      endedAtRound: entry.endedAtRound,
+      consumesAction: entry.consumesAction,
+      consumesIntTool: entry.consumesIntTool,
+    },
+  ];
 }
 
 function deriveCooldownsForCombatant(
   entries: readonly CombatLogEntry[],
   currentRound: number,
 ): DerivedActiveCooldown[] {
-  const groups = new Map<string, CombatLogEntry[]>();
+  const groups = new Map<string, EffectiveSkillUse[]>();
 
   for (const entry of entries) {
-    if (entry.cooldownSpec.kind === 'NONE') {
-      continue;
-    }
-    const key = normalizeSkillKey(entry.skillKey, entry.skillName);
-    if (!key) {
-      continue;
-    }
-    const existing = groups.get(key);
-    if (existing) {
-      existing.push(entry);
-    } else {
-      groups.set(key, [entry]);
+    for (const use of expandEntryUses(entry)) {
+      if (use.cooldownSpec.kind === 'NONE') {
+        continue;
+      }
+      const key = normalizeSkillKey(use.skillKey, use.label);
+      if (!key) {
+        continue;
+      }
+      const existing = groups.get(key);
+      if (existing) {
+        existing.push(use);
+      } else {
+        groups.set(key, [use]);
+      }
     }
   }
 
   const activeCooldowns: DerivedActiveCooldown[] = [];
 
   for (const [skillKey, group] of groups.entries()) {
-    // Pick the entry from the highest round (breaking ties by latest log order).
+    // Pick the use from the highest round (breaking ties by latest log order).
     let latest = group[0]!;
     for (let i = 1; i < group.length; i += 1) {
       const candidate = group[i]!;
@@ -101,9 +152,10 @@ function deriveCooldownsForCombatant(
 
     if (!evalRes.isAvailable) {
       activeCooldowns.push({
-        entryId: latest.id,
+        entryId: latest.entryId,
+        ...(latest.tokenId ? { tokenId: latest.tokenId } : {}),
         skillKey,
-        skillName: latest.skillName,
+        skillName: latest.label,
         spec: latest.cooldownSpec,
         usedAtRound: latest.round,
         endedAtRound: latest.endedAtRound,
@@ -117,6 +169,61 @@ function deriveCooldownsForCombatant(
   }
 
   return activeCooldowns;
+}
+
+function deriveTrackedUsesForCombatant(
+  entries: readonly CombatLogEntry[],
+): DerivedTrackedUse[] {
+  const groups = new Map<string, EffectiveSkillUse[]>();
+
+  for (const entry of entries) {
+    for (const use of expandEntryUses(entry)) {
+      const shouldTrack =
+        use.kind === 'passive' ||
+        use.kind === 'tool' ||
+        use.consumesIntTool ||
+        use.cooldownSpec.kind === 'PER_COMBAT';
+      if (!shouldTrack) {
+        continue;
+      }
+      const key = normalizeSkillKey(use.skillKey, use.label);
+      if (!key) {
+        continue;
+      }
+      const existing = groups.get(key);
+      if (existing) {
+        existing.push(use);
+      } else {
+        groups.set(key, [use]);
+      }
+    }
+  }
+
+  const tracked: DerivedTrackedUse[] = [];
+  for (const [key, group] of groups.entries()) {
+    let latest = group[0]!;
+    let maxUsesPerCombat: number | null = null;
+    for (const item of group) {
+      if (item.round >= latest.round) {
+        latest = item;
+      }
+      if (item.cooldownSpec.kind === 'PER_COMBAT') {
+        maxUsesPerCombat = item.cooldownSpec.maxUsesPerCombat ?? 1;
+      }
+    }
+    const usesCount = group.length;
+    tracked.push({
+      key,
+      label: latest.label,
+      kind: latest.kind,
+      usesCount,
+      lastUsedRound: latest.round,
+      maxUsesPerCombat,
+      isExhausted: maxUsesPerCombat !== null && usesCount >= maxUsesPerCombat,
+    });
+  }
+
+  return tracked;
 }
 
 /**
@@ -188,22 +295,35 @@ export function deriveCombatSnapshot(
   const combatantsById: Record<string, DerivedCombatantState> = {};
   const combatants: DerivedCombatantState[] = session.roster.map((c) => {
     const ownEntries = entriesByCombatant.get(c.id) ?? [];
+    const chronologicalEntries = [...ownEntries].sort((a, b) => a.round - b.round);
+    let currentVit = c.maxVit;
     let totalDamageTaken = 0;
+    let totalHealingReceived = 0;
     let totalChSpent = 0;
     let extraChSpent = 0;
     let intToolUsesUsed = 0;
     let zeroOneChUsed = 0;
+    let ncaUsed = 0;
     let hasFled = false;
 
-    for (const entry of ownEntries) {
+    for (const entry of chronologicalEntries) {
+      const heal = entry.healAmount ?? 0;
       totalDamageTaken += entry.damageTaken;
+      totalHealingReceived += heal;
+      currentVit = Math.min(c.maxVit, Math.max(0, currentVit - entry.damageTaken + heal));
       totalChSpent += entry.chCost;
       extraChSpent += entry.extraChCost;
       if (entry.consumesIntTool) {
-        intToolUsesUsed += 1;
+        const tokenIntCount = entry.tokens
+          ? entry.tokens.filter((t) => t.consumesIntTool).length
+          : 0;
+        intToolUsesUsed += Math.max(1, tokenIntCount);
       }
       if (entry.isFleeAction) {
         hasFled = true;
+      }
+      if (entry.round === session.round && entry.consumesNca) {
+        ncaUsed += 1;
       }
       if (
         entry.round === session.round &&
@@ -214,7 +334,6 @@ export function deriveCombatSnapshot(
       }
     }
 
-    const currentVit = Math.max(0, c.maxVit - totalDamageTaken);
     const currentCh = Math.max(0, c.maxCh - totalChSpent);
     const extraChRemaining = Math.max(0, c.extraChMax - extraChSpent);
     const totalRemainingCh = currentCh + extraChRemaining;
@@ -226,9 +345,12 @@ export function deriveCombatSnapshot(
       c.team === 'attacker' ? activeDefendersAtRoundStart : activeAttackersAtRoundStart;
     const zeroOneChMax = computeZeroOneChMax(c, opposingActiveAtRoundStart);
     const zeroOneChRemaining = Math.max(0, zeroOneChMax - zeroOneChUsed);
+    const ncaMax = MAX_NCA_PER_ROUND;
+    const ncaRemaining = Math.max(0, ncaMax - ncaUsed);
     const intToolUsesRemaining = Math.max(0, c.intToolUsesMax - intToolUsesUsed);
 
     const activeCooldowns = deriveCooldownsForCombatant(ownEntries, session.round);
+    const trackedUses = deriveTrackedUsesForCombatant(ownEntries);
 
     const isSaigoLowCh = totalRemainingCh > 0 && totalRemainingCh <= SAIGO_LOW_CH_THRESHOLD;
     const isSaigoZeroCh = c.maxCh > 0 && totalRemainingCh === 0;
@@ -237,6 +359,7 @@ export function deriveCombatSnapshot(
       ...c,
       currentVit,
       totalDamageTaken,
+      totalHealingReceived,
       currentCh,
       totalChSpent,
       extraChRemaining,
@@ -245,9 +368,13 @@ export function deriveCombatSnapshot(
       zeroOneChMax,
       zeroOneChUsed,
       zeroOneChRemaining,
+      ncaMax,
+      ncaUsed,
+      ncaRemaining,
       intToolUsesUsed,
       intToolUsesRemaining,
       activeCooldowns,
+      trackedUses,
       isSaigoLowCh,
       isSaigoZeroCh,
     };
@@ -300,13 +427,22 @@ export function getSkillCooldownWarning(
     return { code: 'ON_COOLDOWN', cooldown: activeCd };
   }
 
-  const alreadyUsedThisRound = entries.some(
-    (entry) =>
-      entry.combatantId === derivedCombatant.id &&
-      entry.round === currentRound &&
+  const alreadyUsedThisRound = entries.some((entry) => {
+    if (entry.combatantId !== derivedCombatant.id || entry.round !== currentRound) {
+      return false;
+    }
+    if (entry.tokens && entry.tokens.length > 0) {
+      return entry.tokens.some(
+        (tok) =>
+          tok.consumesAction &&
+          normalizeSkillKey(tok.skillKey, tok.label) === targetKey,
+      );
+    }
+    return (
       entry.consumesAction &&
-      normalizeSkillKey(entry.skillKey, entry.skillName) === targetKey,
-  );
+      normalizeSkillKey(entry.skillKey, entry.skillName) === targetKey
+    );
+  });
   if (alreadyUsedThisRound) {
     return { code: 'ALREADY_USED_THIS_ROUND' };
   }

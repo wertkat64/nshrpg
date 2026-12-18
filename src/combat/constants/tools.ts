@@ -3,6 +3,7 @@ export interface ToolKitPreset {
   readonly name: string;
   readonly chakraCost: number;
   readonly consumesAction: boolean;
+  readonly consumesNca: boolean;
   readonly consumesIntTool: boolean;
 }
 
@@ -12,6 +13,7 @@ export const DEFAULT_TOOL_KIT_PRESETS: readonly ToolKitPreset[] = [
     name: 'Kunai',
     chakraCost: 0,
     consumesAction: true,
+    consumesNca: false,
     consumesIntTool: false,
   },
   {
@@ -19,6 +21,7 @@ export const DEFAULT_TOOL_KIT_PRESETS: readonly ToolKitPreset[] = [
     name: 'Shuriken',
     chakraCost: 0,
     consumesAction: true,
+    consumesNca: false,
     consumesIntTool: false,
   },
   {
@@ -26,6 +29,7 @@ export const DEFAULT_TOOL_KIT_PRESETS: readonly ToolKitPreset[] = [
     name: 'Senbon',
     chakraCost: 0,
     consumesAction: true,
+    consumesNca: false,
     consumesIntTool: false,
   },
   {
@@ -33,6 +37,7 @@ export const DEFAULT_TOOL_KIT_PRESETS: readonly ToolKitPreset[] = [
     name: 'Kibaku Fūda',
     chakraCost: 1,
     consumesAction: false,
+    consumesNca: true,
     consumesIntTool: true,
   },
   {
@@ -40,6 +45,7 @@ export const DEFAULT_TOOL_KIT_PRESETS: readonly ToolKitPreset[] = [
     name: 'Kemuridama',
     chakraCost: 0,
     consumesAction: true,
+    consumesNca: false,
     consumesIntTool: true,
   },
   {
@@ -47,6 +53,7 @@ export const DEFAULT_TOOL_KIT_PRESETS: readonly ToolKitPreset[] = [
     name: 'Hikaridama',
     chakraCost: 0,
     consumesAction: true,
+    consumesNca: false,
     consumesIntTool: true,
   },
   {
@@ -54,6 +61,7 @@ export const DEFAULT_TOOL_KIT_PRESETS: readonly ToolKitPreset[] = [
     name: 'Kemuri Senkōdama',
     chakraCost: 0,
     consumesAction: true,
+    consumesNca: false,
     consumesIntTool: true,
   },
   {
@@ -61,6 +69,7 @@ export const DEFAULT_TOOL_KIT_PRESETS: readonly ToolKitPreset[] = [
     name: 'Fūma Shuriken',
     chakraCost: 0,
     consumesAction: true,
+    consumesNca: false,
     consumesIntTool: false,
   },
 ] as const;

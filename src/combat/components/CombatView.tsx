@@ -60,8 +60,12 @@ export function CombatView({
       <CombatScoreboard
         combatants={snapshot.combatants}
         activeTurnCombatantId={snapshot.activeTurnCombatantId}
-        onEndSustainedCooldown={(entryId) =>
-          onDispatch({ type: 'END_SUSTAINED_COOLDOWN', entryId })
+        onEndSustainedCooldown={(entryId, tokenId) =>
+          onDispatch({
+            type: 'END_SUSTAINED_COOLDOWN',
+            entryId,
+            ...(tokenId ? { tokenId } : {}),
+          })
         }
       />
 
@@ -74,6 +78,14 @@ export function CombatView({
           onDispatch({ type: 'UPDATE_LOG_ENTRY', entryId, entry })
         }
         onDeleteEntry={(entryId) => onDispatch({ type: 'DELETE_LOG_ENTRY', entryId })}
+        onReorderEntry={(entryId, targetRound, targetIndexInRound) =>
+          onDispatch({
+            type: 'REORDER_LOG_ENTRY',
+            entryId,
+            targetRound,
+            targetIndexInRound,
+          })
+        }
       />
     </div>
   );

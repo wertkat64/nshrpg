@@ -155,4 +155,63 @@ describe('combatStorage', () => {
     expect(cleared.ok).toBe(true);
     expect(loadCombatSession(storage).session).toBeNull();
   });
+
+  it('persists and sanitizes combo tokens cleanly in v2 storage', () => {
+    const storage = createMemoryStorage();
+    const draft = createDefaultSetupDraft();
+    let started = combatReducer(
+      { session: null, undoStack: [] },
+      { type: 'START_COMBAT', setup: draft },
+    );
+    started = combatReducer(started, {
+      type: 'ADD_LOG_ENTRY',
+      entry: {
+        combatantId: 'slot-attacker-1',
+        skillKey: 'essential:defend',
+        skillName: 'Defender / Bloqueo + Joubu',
+        tokens: [
+          {
+            id: 't1',
+            skillKey: 'essential:defend',
+            label: 'Defender / Bloqueo',
+            kind: 'essential',
+            chCost: 0,
+            cooldownSpec: COOLDOWN_PRESETS.NONE,
+            endedAtRound: null,
+            consumesAction: false,
+            consumesIntTool: false,
+            isFleeAction: false,
+          },
+          {
+            id: 't2',
+            skillKey: 'sheet-joubu',
+            label: 'Joubu',
+            kind: 'passive',
+            chCost: 0,
+            cooldownSpec: COOLDOWN_PRESETS.ONCE_PER_COMBAT,
+            endedAtRound: null,
+            consumesAction: false,
+            consumesIntTool: false,
+            isFleeAction: false,
+          },
+        ],
+        chCost: 0,
+        extraChCost: 0,
+        damageTaken: 0,
+        cooldownSpec: COOLDOWN_PRESETS.ONCE_PER_COMBAT,
+        consumesAction: false,
+        consumesIntTool: false,
+        isFleeAction: false,
+      },
+    });
+
+    saveCombatSession(started.session, draft, storage);
+    const loaded = loadCombatSession(storage);
+    expect(loaded.session!.entries[0]!.tokens).toHaveLength(2);
+    expect(loaded.session!.entries[0]!.tokens![1]).toMatchObject({
+      label: 'Joubu',
+      kind: 'passive',
+      cooldownSpec: COOLDOWN_PRESETS.ONCE_PER_COMBAT,
+    });
+  });
 });

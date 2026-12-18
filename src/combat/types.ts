@@ -2,6 +2,7 @@ import type { CharacterTechnique, StatsMap } from '../rules';
 
 export type TeamId = 'attacker' | 'defender';
 export type CombatantStatus = 'active' | 'defeated' | 'fled';
+export type CombatTokenKind = 'skill' | 'passive' | 'tool' | 'essential' | 'custom';
 
 export type CooldownKind =
   | 'NONE'
@@ -42,18 +43,35 @@ export interface CombatantRosterEntry {
   readonly startedSoloVsMultiple: boolean;
 }
 
+export interface CombatLogToken {
+  readonly id: string;
+  readonly skillKey: string;
+  readonly label: string;
+  readonly kind: CombatTokenKind;
+  readonly chCost: number;
+  readonly cooldownSpec: CooldownSpec;
+  readonly endedAtRound: number | null;
+  readonly consumesAction: boolean;
+  readonly consumesNca?: boolean;
+  readonly consumesIntTool: boolean;
+  readonly isFleeAction: boolean;
+}
+
 export interface CombatLogEntry {
   readonly id: string;
   readonly round: number;
   readonly combatantId: string;
   readonly skillKey: string;
   readonly skillName: string;
+  readonly tokens?: readonly CombatLogToken[];
   readonly chCost: number;
   readonly extraChCost: number;
   readonly damageTaken: number;
+  readonly healAmount?: number;
   readonly cooldownSpec: CooldownSpec;
   readonly endedAtRound: number | null;
   readonly consumesAction: boolean;
+  readonly consumesNca?: boolean;
   readonly consumesIntTool: boolean;
   readonly isFleeAction: boolean;
 }
@@ -69,6 +87,7 @@ export interface CombatSessionState {
 
 export interface DerivedActiveCooldown {
   readonly entryId: string;
+  readonly tokenId?: string;
   readonly skillKey: string;
   readonly skillName: string;
   readonly spec: CooldownSpec;
@@ -81,9 +100,20 @@ export interface DerivedActiveCooldown {
   readonly roundsRemaining: number;
 }
 
+export interface DerivedTrackedUse {
+  readonly key: string;
+  readonly label: string;
+  readonly kind: CombatTokenKind;
+  readonly usesCount: number;
+  readonly lastUsedRound: number;
+  readonly maxUsesPerCombat: number | null;
+  readonly isExhausted: boolean;
+}
+
 export interface DerivedCombatantState extends CombatantRosterEntry {
   readonly currentVit: number;
   readonly totalDamageTaken: number;
+  readonly totalHealingReceived: number;
   readonly currentCh: number;
   readonly totalChSpent: number;
   readonly extraChRemaining: number;
@@ -92,9 +122,13 @@ export interface DerivedCombatantState extends CombatantRosterEntry {
   readonly zeroOneChMax: number;
   readonly zeroOneChUsed: number;
   readonly zeroOneChRemaining: number;
+  readonly ncaMax: number;
+  readonly ncaUsed: number;
+  readonly ncaRemaining: number;
   readonly intToolUsesUsed: number;
   readonly intToolUsesRemaining: number;
   readonly activeCooldowns: readonly DerivedActiveCooldown[];
+  readonly trackedUses: readonly DerivedTrackedUse[];
   readonly isSaigoLowCh: boolean;
   readonly isSaigoZeroCh: boolean;
 }
