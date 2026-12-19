@@ -1,53 +1,59 @@
-# NSHRPG — Character Sheets & STATs Calculator
+# NSHRPG — Character Sheets, STATs & Combat Calculator
 
-100% client-side application for **Naruto Shippuden Hobba RPG**: manage characters persisted in `localStorage`, allocate the 8 STATs (`0.5 – 5.0` in `0.5` increments), validate total points, ninja rank (`D → S`), and `4.5 / 5.0` cap rules in real time, evaluate technique formulas on the **`STAT × 100`** scale, and import/export bilingual **Canonical Markdown (`.md`)** character sheets in **Spanish (`es`)** and **English (`en`)**.
+100% client-side **Rust + Leptos (WASM CSR) + Tailwind CSS v4** application for **Naruto Shippuden Hobba RPG** with **zero Node.js runtime or build dependencies**. Manage characters persisted in `localStorage`, allocate the 8 STATs (`0.5 – 5.0` in `0.5` increments), validate total points, ninja rank (`D → S`), and `4.5 / 5.0` cap rules in real time, evaluate technique formulas on the **`STAT × 100`** scale, browse the official technique glossary, run full multi-combatant battles in the **Combat Calculator**, and import/export bilingual **Canonical Markdown (`.md`)** character sheets in **Spanish (`es`)** and **English (`en`)**.
 
 ## Architecture & Module Boundaries
 
 ```text
 nshrpg/
-├── project.inlang/
-│   └── settings.json    # Inlang Paraglide config (baseLocale: "es", locales: ["es", "en"])
+├── Cargo.toml                  # Rust crate: lib + WASM bin `nshrpg` + CLI bin `import-catalog`
+├── Trunk.toml                  # Trunk WASM bundler & dev server (127.0.0.1:5180, dist/)
+├── index.html                  # Trunk entrypoint (Tailwind CSS v4 + WASM + techniques.json asset)
+├── style/
+│   └── tailwind.css            # Tailwind CSS v4 (@import "tailwindcss", @source "../src", @theme tokens)
+├── public/
+│   └── techniques.json         # Pre-generated official technique catalog (lazily fetched at runtime)
 ├── messages/
-│   ├── es.json          # Spanish UI & diagnostic message catalog (1:1 parity)
-│   └── en.json          # English UI & diagnostic message catalog (1:1 parity)
+│   ├── es.json                 # Spanish UI & diagnostic message catalog (embedded via include_str!)
+│   └── en.json                 # English UI & diagnostic message catalog (strict 1:1 parity)
 ├── src/
-│   ├── constants.ts     # Local dev/preview server constants (DEV_HOST, DEV_PORT)
-│   ├── main.tsx         # React entrypoint wrapped in <I18nProvider>
-│   ├── App.tsx          # App shell with Dashboard/Editor/Glossary tabs and live ES/EN switcher
-│   ├── paraglide/       # Gitignored generated Paraglide output (via i18n:compile / Vite)
-│   ├── i18n/            # Thin React i18n context, locale storage boundary, and domain translators
-│   ├── rules/           # Pure, locale-agnostic TypeScript domain rules (zero React/DOM/storage/prose)
-│   ├── stats/           # React UI submodule for the 8-STAT calculator
-│   ├── characters/      # React UI submodule + validated localStorage boundary (v1 -> v2) & Markdown UI
-│   └── catalog/         # Official technique Glossary UI, lazy loader, requirement checker, and pure PDF layout parser
-├── scripts/
-│   └── import-catalog.mjs # Offline deterministic PDF-to-JSON catalog importer (requires poppler-utils pdftotext)
+│   ├── main.rs                 # WASM CSR entrypoint (console_error_panic_hook + leptos::mount_to_body)
+│   ├── lib.rs                  # Public crate root exporting all domain & UI modules
+│   ├── app.rs                  # App shell: Dashboard / Editor / Glossary / Combat tabs + ES/EN switcher
+│   ├── constants.rs            # Centralized application-level constants
+│   ├── storage_util.rs         # Testable StorageLike trait (BrowserStorage + MemoryStorage)
+│   ├── time_util.rs            # Cross-target ISO timestamp & ID utilities (WASM js_sys + native std)
+│   ├── i18n/                   # Embedded JSON catalog loader, reactive I18nContext, domain translators
+│   ├── rules/                  # Pure locale-agnostic NSHRPG domain rules, formula parser, bilingual Markdown
+│   ├── stats/                  # Leptos UI for the 8-STAT calculator, rank summary, and derived attributes
+│   ├── characters/             # Leptos Dashboard/Editor/Modal UI + validated localStorage boundary (v1 -> v2)
+│   ├── catalog/                # Official technique Glossary UI, lazy fetch loader, requirements & PDF layout parser
+│   ├── combat/                 # Combat Calculator engine (turn order, cooldowns, reducer, inference) + Leptos UI
+│   └── bin/
+│       └── import_catalog.rs   # Pure-Rust offline PDF-to-JSON catalog importer (requires poppler `pdftotext`)
 └── tests/
-    ├── fixtures/catalog/# Committed pdftotext -layout excerpts for parser unit tests
-    ├── unit/            # Vitest (domain rules, formulas, catalog parser, bilingual Markdown, storage, i18n parity)
-    └── e2e/             # Playwright Chromium (calculator, characters, glossary, and live ES/EN i18n flows)
+    ├── fixtures/               # Committed pdftotext -layout excerpts & Markdown fixtures
+    ├── rules_tests.rs          # Half-points, rank caps, derived attributes, formulas, bilingual Markdown
+    ├── catalog_tests.rs        # Real public/techniques.json deserialization + all 5 PDF-text fixtures
+    ├── combat_tests.rs         # Turn order, Spanish cooldown extraction, reducer/undo, storage v1->v2
+    ├── i18n_and_characters_tests.rs  # Strict ES/EN key & placeholder parity + character storage CRUD/migration
+    └── e2e_tests.rs            # Native Rust headless Chromium E2E suite (chromiumoxide + tokio, zero Node.js)
 ```
 
+- **Zero Node.js:** Built exclusively with `rustc`/`cargo` (`wasm32-unknown-unknown`), `trunk`, and the standalone `tailwindcss` CLI binary.
 - **Integer Half-Point Arithmetic:** All STAT validation and derived math run on integer half-points (`value * 2`) to eliminate floating-point drift.
-- **Safe Formula Evaluator:** Technique formulas use a pure recursive-descent parser (`src/rules/formula.ts`) with zero `eval` or `new Function`, evaluated on the official `STAT × 100` scale (e.g., `5.0 → 500`).
-- **Locale-Agnostic Domain & English-Only Codebase:** `src/rules/` emits only canonical English domain enums (`NINJUTSU`, `TAIJUTSU`, `GENJUTSU`, `WEAPONS`, `PASSIVE`, `OTHER`; `DAMAGE`, `DEFENSE`, `UTILITY`; `E`–`S`, `SPECIAL`) and structured diagnostic codes/parameters. All visible UI copy lives strictly in `messages/es.json` and `messages/en.json` and is rendered via `@inlang/paraglide-js`.
-- **Official Technique Catalog (Spanish Game Data):** `src/catalog/data/techniques.json` is lazily loaded as an async chunk when browsing the **Glossary**, picking techniques in the editor, or importing/exporting catalog references. Official technique game-content strings (`name`, `types`, `range`, `requirementsRaw`, `description`) are preserved verbatim in their original Spanish from the NSHRPG manual PDFs.
-- **Validated `localStorage` Boundaries:**
-  - `src/characters/storage/characterStorage.ts` (`nshrpg.characters.v1`, schema v2): validates schema on read, silently migrates v1 custom techniques and legacy Spanish enum values to canonical English codes, validates/deduplicates `CatalogTechniqueRef` entries, and recovers safely from corruption.
-  - `src/i18n/localeStorage.ts` (`nshrpg.locale.v1`): persists the active UI locale (`es` default, `en`) with safe fallback.
+- **Safe Formula Evaluator:** Technique formulas use a pure recursive-descent parser (`src/rules/formula.rs`) evaluated on the official `STAT × 100` scale (e.g., `5.0 → 500`) with length, nesting-depth, and division-by-zero guards.
+- **Locale-Agnostic Domain & Embedded i18n:** `src/rules/` emits only canonical English domain enums (`NINJUTSU`, `TAIJUTSU`, `GENJUTSU`, `WEAPONS`, `PASSIVE`, `OTHER`; `DAMAGE`, `DEFENSE`, `UTILITY`; `E`–`S`, `SPECIAL`) and structured diagnostic enums. `messages/es.json` and `messages/en.json` are embedded at compile time with 1:1 key and `{placeholder}` parity verified by `cargo test`.
+- **Official Technique Catalog (Spanish Game Data):** `public/techniques.json` is copied into `dist/` by Trunk and lazily fetched via browser `fetch("./techniques.json")` when opening the **Glossary**, picking techniques in the editor, importing/exporting catalog references, or searching skills in **Combat**. Official NSHRPG technique strings are preserved verbatim in original Spanish.
+- **Backward-Compatible `localStorage` Boundaries:**
+  - `nshrpg.characters.v1` (schema v2): validates on read, silently migrates v1 custom techniques and legacy Spanish enum values (`Independiente` → `Independent`), and recovers safely from corruption.
+  - `nshrpg.combat.v2` (migrating legacy `nshrpg.combat.v1`): persists active combat sessions and setup drafts.
+  - `nshrpg.locale.v1`: persists active UI locale (`es` default, `en`) and syncs `<html lang>` + `document.title`.
 - **Zero Secrets / Offline Client:** No backend, no `.env*` files, and no external runtime network calls.
-
-## Paraglide i18n Workflow
-
-- Source message catalogs live in `messages/es.json` and `messages/en.json` with strict 1:1 key and `{placeholder}` parity.
-- `pnpm run i18n:compile` compiles `project.inlang/settings.json` into the gitignored `src/paraglide/` directory (`globalVariable` + `baseLocale` strategy).
-- `vite.config.ts` integrates `paraglideVitePlugin` automatically during `pnpm run dev` and `pnpm run build`.
-- Switching between `ES` and `EN` in the header updates `<html lang>`, `document.title`, all UI copy, open notices, validation messages, and Markdown templates immediately without reloading the page.
 
 ## Bilingual Canonical Markdown (`.md`) Format
 
-`parseCharacterMarkdown` accepts both **English** and **Spanish** headings, profile/technique labels, STAT names, and enum values, normalizing them into canonical English domain values. `characterToMarkdown` exports sheets localized to the active UI language (`es` or `en`).
+`parse_character_markdown` accepts both **English** and **Spanish** headings, profile/technique labels, STAT names, and enum values, normalizing them into canonical English domain values. `character_to_markdown` exports sheets localized to the active UI language (`es` or `en`).
 
 ### English Example
 
@@ -129,28 +135,33 @@ nshrpg/
 - Supported categories: `Ninjutsu`, `Taijutsu`, `Genjutsu`, `Weapons` (`Armas`), `Passive` (`Pasiva`), `Other` (`Otra`).
 - Supported technique ranks: `E`, `D`, `C`, `B`, `A`, `S`, `Special` (`Especial`).
 - Supported effect types: `Damage` (`Daño`), `Defense` (`Defensa`), `Utility / Passive` (`Utilidad / Pasiva`).
-- Catalog technique references export `- **Catalog ID:** <id>` / `- **ID de catálogo:** <id>` with compact header metadata (omitting multi-paragraph PDF descriptions) and resolve back to `CatalogTechniqueRef` on import.
 
-## Technique Catalog Import (`catalog:import`)
+## Technique Catalog Import (`import-catalog`)
 
-To regenerate `src/catalog/data/techniques.json` from official PDFs placed under `imports/raw/` (gitignored):
+To regenerate `public/techniques.json` from official PDFs placed under `imports/raw/` (gitignored):
 
 1. Ensure `pdftotext` (Poppler) is installed (`sudo apt install poppler-utils`).
-2. Run `pnpm run catalog:import`.
-3. Inspect `imports/catalog-warnings.md` (gitignored) for any parser anomalies. Repeated runs are deterministic and byte-identical.
+2. Run `cargo run --release --bin import-catalog`.
+3. Inspect `imports/catalog-warnings.md` (gitignored) for any parser anomalies. Repeated runs are deterministic.
 
-## Commands
+## Prerequisites & Commands
+
+Install the Rust + WASM + standalone Tailwind toolchain (no Node.js required):
 
 ```bash
-pnpm install --frozen-lockfile   # Install pinned dependencies (or `pnpm ci`)
-pnpm exec playwright install chromium  # First-time setup for E2E tests
+rustup target add wasm32-unknown-unknown
+cargo install --locked trunk
+# Install Tailwind CSS v4 standalone CLI binary (`tailwindcss`) onto your PATH
+```
 
-pnpm run i18n:compile            # Compile Paraglide messages into src/paraglide/
-pnpm run catalog:import          # Regenerate src/catalog/data/techniques.json from imports/raw/*.pdf
-pnpm run dev                     # Start Vite dev server at http://127.0.0.1:5180
-pnpm run typecheck               # Compile i18n + strict TypeScript check
-pnpm run build                   # Compile i18n + typecheck + production Vite bundle
-pnpm run test:unit               # Run Vitest unit test suite
-pnpm run test:e2e                # Run Playwright Chromium E2E test suite
-pnpm run test                    # Run test:unit + test:e2e
+Development, verification, and production build commands:
+
+```bash
+cargo test                                              # Run all unit & integration tests
+cargo clippy --all-targets -- -D warnings               # Strict lints across lib, bins, and tests
+cargo check --target wasm32-unknown-unknown --bin nshrpg # Typecheck WASM CSR binary
+trunk serve                                             # Start live-reload dev server at http://127.0.0.1:5180
+trunk build --release                                   # Build optimized WASM + Tailwind CSS v4 bundle into dist/
+cargo test --test e2e_tests -- --ignored --test-threads=1 # Run native Rust headless Chromium E2E suite against dist/
+cargo run --release --bin import-catalog                # Regenerate public/techniques.json from imports/raw/*.pdf
 ```
