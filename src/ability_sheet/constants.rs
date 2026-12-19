@@ -1,0 +1,10 @@
+pub const ABILITY_SHEET_STORAGE_KEY: &str = "nshrpg.ability_sheet.v1";
+pub const ABILITY_SHEET_DATA_STORAGE_KEY: &str = "nshrpg.ability_sheet_data.v1";
+pub const ABILITY_SHEET_STORAGE_VERSION: u32 = 1;
+pub const MAX_ABILITY_SHEET_JSON_BYTES: usize = 2 * 1024 * 1024;
+pub const ALL_TABS_FILTER_ID: &str = "all";
+pub const MAX_EXPRESSION_LENGTH: usize = 256;
+pub const MAX_EXPRESSION_DEPTH: usize = 16;
+pub const MAX_PROFILE_ID_LENGTH: usize = 120;
+pub const COPY_FEEDBACK_RESET_MS: i32 = 1800;
+pub const HABBO_MAX_CHAT_CHARS: usize = 100;

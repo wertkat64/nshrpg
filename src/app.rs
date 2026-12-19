@@ -1,5 +1,11 @@
 use leptos::prelude::*;
 
+use crate::ability_sheet::{
+    AbilitySheetData, ActiveSheetConfig, clear_ability_sheet_data,
+    ensure_character_in_combat_setup, find_matching_sheet_character, load_ability_sheet_data,
+    load_active_sheet_config, parse_ability_sheet_json, save_ability_sheet_data,
+    save_active_sheet_config, sheet_character_draft,
+};
 use crate::catalog::{
     CatalogTechnique, GlossaryView, provide_catalog, to_catalog_technique_summary,
 };
@@ -48,13 +54,15 @@ enum AppNotice {
     CopyFailed,
     ImportedLoaded(String),
     ImportedSaved(String),
+    AbilitySheetProfileIntegrated(String),
+    AbilitySheetImportError,
 }
 
 impl AppNotice {
     fn tone(&self) -> NoticeTone {
         match self {
             AppNotice::StorageRecovered | AppNotice::CopyFailed => NoticeTone::Warn,
-            AppNotice::StorageError(_) => NoticeTone::Error,
+            AppNotice::StorageError(_) | AppNotice::AbilitySheetImportError => NoticeTone::Error,
             _ => NoticeTone::Ok,
         }
     }
@@ -86,6 +94,12 @@ impl AppNotice {
             AppNotice::ImportedSaved(name) => {
                 t_args(locale, "notice_imported_saved", &[("name", name.clone())])
             }
+            AppNotice::AbilitySheetProfileIntegrated(name) => t_args(
+                locale,
+                "notice_ability_sheet_profile_integrated",
+                &[("name", name.clone())],
+            ),
+            AppNotice::AbilitySheetImportError => t(locale, "notice_ability_sheet_import_error"),
         }
     }
 }
@@ -158,6 +172,10 @@ pub fn App() -> impl IntoView {
         undo_stack: Vec::new(),
     });
     let combat_setup_draft: RwSignal<CombatSetupDraft> = RwSignal::new(initial_combat.setup_draft);
+    let ability_sheet_data: RwSignal<Option<AbilitySheetData>> =
+        RwSignal::new(load_ability_sheet_data());
+    let ability_sheet_config: RwSignal<ActiveSheetConfig> =
+        RwSignal::new(load_active_sheet_config());
 
     let active_tab: RwSignal<ActiveTab> = RwSignal::new(ActiveTab::Dashboard);
     let draft: RwSignal<CharacterDraft> = RwSignal::new(CharacterDraft::empty());
@@ -180,11 +198,109 @@ pub fn App() -> impl IntoView {
         save_combat_session(cs.session.as_ref(), &sd);
     });
 
+    // Persist personal ability sheet activation state.
+    Effect::new(move |_| {
+        let cfg = ability_sheet_config.get();
+        save_active_sheet_config(&cfg);
+    });
+
     let handle_combat_dispatch = Callback::new(move |action: CombatAction| {
         combat_state.update(|prev| {
             let next = combat_reducer(prev.clone(), action);
             *prev = next;
         });
+    });
+
+    let handle_import_ability_sheet = Callback::new(move |raw_json: String| {
+        let Ok(sheet) = parse_ability_sheet_json(&raw_json) else {
+            notice.set(Some(AppNotice::AbilitySheetImportError));
+            return;
+        };
+
+        save_ability_sheet_data(&sheet);
+        ability_sheet_data.set(Some(sheet.clone()));
+
+        let cur_cfg = ability_sheet_config.get_untracked();
+        let cur_chars = characters.get_untracked();
+
+        let (resolved_char, was_created_or_updated) = match find_matching_sheet_character(
+            &sheet,
+            &cur_chars,
+            cur_cfg.profile_character_id.as_deref(),
+        ) {
+            Some(existing) => {
+                if existing.profile.vit_bonus != sheet.vit_bonus
+                    || existing.profile.ch_bonus != sheet.ch_bonus
+                {
+                    let mut updated_draft = existing.to_draft();
+                    updated_draft.profile.vit_bonus = sheet.vit_bonus;
+                    updated_draft.profile.ch_bonus = sheet.ch_bonus;
+                    let res = upsert_character(&updated_draft);
+                    if res.ok {
+                        characters.set(res.characters);
+                        if draft.get_untracked().id.as_deref() == Some(existing.id.as_str()) {
+                            draft.update(|d| {
+                                d.profile.vit_bonus = sheet.vit_bonus;
+                                d.profile.ch_bonus = sheet.ch_bonus;
+                            });
+                        }
+                        (res.character, true)
+                    } else {
+                        (Some(existing.clone()), false)
+                    }
+                } else {
+                    (Some(existing.clone()), false)
+                }
+            }
+            None => {
+                let draft_from_sheet = sheet_character_draft(&sheet);
+                let res = upsert_character(&draft_from_sheet);
+                if res.ok {
+                    characters.set(res.characters);
+                    (res.character, true)
+                } else {
+                    (None, false)
+                }
+            }
+        };
+
+        let mut added_to_combat = false;
+        let mut next_cfg = cur_cfg;
+        next_cfg.enabled = true;
+        next_cfg.panel_open = true;
+
+        if let Some(ch) = resolved_char {
+            next_cfg.profile_character_id = Some(ch.id.clone());
+            let calc = calculate_character_stats(ch.stats);
+            let target_vit = (calc.derived.vit + ch.profile.vit_bonus).max(1);
+            let target_ch = (calc.derived.ch + ch.profile.ch_bonus).max(0);
+            combat_setup_draft.update(|setup| {
+                added_to_combat = ensure_character_in_combat_setup(setup, &ch, &sheet);
+                // Keep already-linked combat setup slot's VIT/CH synced when bonuses change
+                if !added_to_combat
+                    && let Some(slot) = setup
+                        .slots
+                        .iter_mut()
+                        .find(|s| s.source_character_id.as_deref() == Some(ch.id.as_str()))
+                {
+                    slot.max_vit = target_vit;
+                    slot.max_ch = target_ch;
+                }
+            });
+            if was_created_or_updated || added_to_combat {
+                notice.set(Some(AppNotice::AbilitySheetProfileIntegrated(
+                    ch.profile.name,
+                )));
+            }
+        }
+
+        ability_sheet_config.set(next_cfg);
+    });
+
+    let handle_clear_ability_sheet = Callback::new(move |_: ()| {
+        clear_ability_sheet_data();
+        ability_sheet_data.set(None);
+        ability_sheet_config.set(ActiveSheetConfig::default());
     });
 
     let handle_add_to_combat = Callback::new(move |character: Character| {
@@ -201,8 +317,8 @@ pub fn App() -> impl IntoView {
                 slot.rank_code = calc.rank.code.as_str().to_string();
                 slot.stats = Some(character.stats);
                 slot.sheet_techniques = character.techniques.clone();
-                slot.max_vit = calc.derived.vit;
-                slot.max_ch = calc.derived.ch;
+                slot.max_vit = (calc.derived.vit + character.profile.vit_bonus).max(1);
+                slot.max_ch = (calc.derived.ch + character.profile.ch_bonus).max(0);
                 slot.base_vel = calc.derived.speed;
                 slot.int_tool_uses_max = calc.special_effects.supplementary_items;
             }
@@ -369,7 +485,18 @@ pub fn App() -> impl IntoView {
     };
 
     view! {
-        <div class="mx-auto max-w-7xl px-4 pb-12 pt-5">
+        <div class=move || {
+            let cfg = ability_sheet_config.get();
+            if active_tab.get() == ActiveTab::Combat
+                && ability_sheet_data.get().is_some()
+                && cfg.enabled
+                && cfg.panel_open
+            {
+                "mx-auto max-w-[1600px] px-4 pb-12 pt-5 transition-[max-width]"
+            } else {
+                "mx-auto max-w-7xl px-4 pb-12 pt-5 transition-[max-width]"
+            }
+        }>
             <header class="mb-5 flex flex-wrap items-center justify-between gap-4 border-l-4 border-accent pl-3.5">
                 <div class="min-w-0">
                     <h1 class="text-xl font-bold tracking-tight text-ink sm:text-2xl">
@@ -539,8 +666,13 @@ pub fn App() -> impl IntoView {
                             combat_state=combat_state.into()
                             setup_draft=combat_setup_draft.into()
                             characters=characters.into()
+                            sheet_data=ability_sheet_data.into()
+                            sheet_config=ability_sheet_config.into()
                             on_dispatch=handle_combat_dispatch
                             on_change_setup_draft=Callback::new(move |next| combat_setup_draft.set(next))
+                            on_change_sheet_config=Callback::new(move |next| ability_sheet_config.set(next))
+                            on_import_sheet_json=handle_import_ability_sheet
+                            on_clear_sheet=handle_clear_ability_sheet
                         />
                     }
                     .into_any(),

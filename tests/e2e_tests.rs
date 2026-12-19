@@ -982,3 +982,332 @@ async fn e2e_combat_fast_badge_composer_accordions_and_undo() {
     ctx.assert_no_runtime_errors().await;
     ctx.close().await;
 }
+
+// ---------------------------------------------------------------------------
+// 6. Personal Ability Sheet Side Panel E2E: local JSON upload, Habbo <=100 split, CD copy, persistence
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "Headless Chromium E2E test — build `dist/` with `trunk build --release` first"]
+async fn e2e_combat_personal_ability_sheet_search_and_per_line_copy() {
+    let ctx = E2eContext::launch().await;
+
+    // Go to Combat tab -> personal ability sheet is absent by default (no private sheet bundled)
+    ctx.click_testid("tab-combat").await;
+    ctx.wait_testid("ability-sheet-toolbar").await;
+    ctx.wait_count(r#"[data-testid="ability-sheet-panel"]"#, 0)
+        .await;
+    ctx.wait_testid("ability-sheet-import-btn").await;
+
+    // Upload an invalid JSON file -> error notice shown, panel stays closed
+    ctx.eval_void(
+        r#"
+        const input = document.querySelector('[data-testid="ability-sheet-file-input"]');
+        const dt = new DataTransfer();
+        dt.items.add(new File(['{bad json'], 'broken.json', { type: 'application/json' }));
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        "#,
+    )
+    .await;
+    ctx.wait_testid("app-notice").await;
+    ctx.expect_contains_testid("app-notice", "no es válido")
+        .await;
+    ctx.wait_count(r#"[data-testid="ability-sheet-panel"]"#, 0)
+        .await;
+
+    // Upload a valid synthetic personal ability sheet JSON ->
+    // 1) side panel appears next to combat calculator
+    // 2) character is auto-registered in Dashboard (1) and linked ("Stats ficha")
+    // 3) character is auto-added to Combat Setup Attacker 1 (2500 VIT / 775 CH / 9 VEL / 5 INT)
+    ctx.eval_void(
+        r#"
+        const sampleSheet = {
+            version: 1,
+            profileName: "Shinobi Prueba",
+            village: "Konohagakure",
+            ninjaRank: "Jounin",
+            specialty: "Suiton · Genjutsu",
+            vitBonus: 250,
+            chBonus: 25,
+            armorResBonus: 5,
+            defaultStats: { NIN: 5.0, TAI: 0.5, GEN: 4.5, FUE: 5.0, INT: 5.0, AGI: 4.5, ESTAMINA: 5.0, SM: 5.0 },
+            defaultWeapons: { shuriken: 290, kunai: 300, senbon: 285, fuumaShuriken: 360, weapon: 375 },
+            quickHeaderLines: [
+                { id: "hdr-stats", label: "Stats combate", template: "[{{VIT}} VIT, {{CH}} CH, {{VEL}} VEL, {{RES_WITH_ARMOR}} RES, {{PER}} PER, {{REF}} REF]" }
+            ],
+            tabs: [
+                { id: "offensive", label: "Ofensivos" },
+                { id: "special", label: "Especiales" }
+            ],
+            abilities: [
+                {
+                    id: "offensive-cadenas-prueba",
+                    tabId: "offensive",
+                    section: "FUUINJUTSU",
+                    title: "Cadenas de Sellado",
+                    sm: "NRS",
+                    classification: "FUUIN",
+                    rank: "A",
+                    notes: [],
+                    lines: [
+                        {
+                            id: "offensive-cadenas-prueba-l1",
+                            isPrimary: true,
+                            ch: "[50 CH]",
+                            cd: "[1 uso cada 3R]",
+                            template: "*Cadenas de Sellado [50 CH] [Alc. 7, A1. Persec.] [Requiere DEF. Todos los Ángulos] (3A Paralizado. Ignora reducciones de masa hasta Rango A. 3 REF)"
+                        }
+                    ]
+                },
+                {
+                    id: "offensive-ilusion-mental",
+                    tabId: "offensive",
+                    section: "GENJUTSU",
+                    title: "Ilusión Mental",
+                    sm: "NRS",
+                    classification: "GEN Visual",
+                    rank: "B",
+                    notes: [],
+                    lines: [
+                        {
+                            id: "offensive-ilusion-mental-l1",
+                            isPrimary: true,
+                            ch: "[35 CH]",
+                            cd: "[1 uso cada 2R]",
+                            template: "*Ilusión Mental [35 CH] [Alc. 4] (-{{GEN * 1.4}} daño mental. 3 PER)"
+                        }
+                    ]
+                },
+                {
+                    id: "special-esfera-espiral",
+                    tabId: "special",
+                    section: "ESPECIAL",
+                    title: "Esfera Espiral",
+                    sm: "NRS",
+                    classification: "NIN",
+                    rank: "S",
+                    notes: ["Si el objetivo cae, queda desintegrado."],
+                    lines: [
+                        {
+                            id: "special-esfera-espiral-l1",
+                            isPrimary: true,
+                            ch: "[55 CH]",
+                            cd: "[1 uso cada 4R]",
+                            template: "*Esfera Espiral [55 CH] [Alc. 1 o Alc. 6] (-{{round(NIN * 2.15)}} y HEM 15% por 4A. 4 REF)"
+                        },
+                        {
+                            id: "special-esfera-espiral-l2",
+                            isPrimary: false,
+                            ch: "",
+                            cd: "",
+                            template: "(3A Desorientado y 4 casillas atrás. Derribado)"
+                        }
+                    ]
+                }
+            ]
+        };
+        const input = document.querySelector('[data-testid="ability-sheet-file-input"]');
+        const dt = new DataTransfer();
+        dt.items.add(new File([JSON.stringify(sampleSheet)], 'sheet.json', { type: 'application/json' }));
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        "#,
+    )
+    .await;
+
+    ctx.wait_testid("ability-sheet-panel").await;
+    ctx.expect_contains_testid("tab-dashboard", "(1)").await;
+    ctx.expect_contains_testid("ability-sheet-panel", "Stats ficha")
+        .await;
+    assert_eq!(
+        ctx.eval_string(
+            r#"return document.querySelector('[data-testid="combat-setup-name-slot-attacker-1"]')?.value || '';"#
+        )
+        .await,
+        "Shinobi Prueba"
+    );
+    assert_eq!(
+        ctx.eval_string(
+            r#"return document.querySelector('[data-testid="combat-setup-vit-slot-attacker-1"]')?.value || '';"#
+        )
+        .await,
+        "2500"
+    );
+    assert_eq!(
+        ctx.eval_string(
+            r#"return document.querySelector('[data-testid="combat-setup-ch-slot-attacker-1"]')?.value || '';"#
+        )
+        .await,
+        "775"
+    );
+    assert_eq!(
+        ctx.eval_string(
+            r#"return document.querySelector('[data-testid="combat-setup-vel-slot-attacker-1"]')?.value || '';"#
+        )
+        .await,
+        "9"
+    );
+    assert_eq!(
+        ctx.eval_string(
+            r#"return document.querySelector('[data-testid="combat-setup-int-slot-attacker-1"]')?.value || '';"#
+        )
+        .await,
+        "5"
+    );
+    ctx.expect_contains_testid(
+        "ability-sheet-line-text-hdr-stats",
+        "[2500 VIT, 775 CH, 9 VEL, 30 RES, 3 PER, 3 REF]",
+    )
+    .await;
+
+    // Search "cadenas" -> verify Habbo <= 100-char bubble split
+    ctx.fill_testid("ability-sheet-search", "cadenas").await;
+    ctx.wait_testid("ability-sheet-card-offensive-cadenas-prueba")
+        .await;
+    ctx.expect_contains_testid(
+        "ability-sheet-line-text-offensive-cadenas-prueba-l1",
+        "*Cadenas de Sellado [50 CH] [Alc. 7, A1. Persec.] [Requiere DEF. Todos los Ángulos] (3A Paralizado)",
+    )
+    .await;
+    ctx.expect_contains_testid(
+        "ability-sheet-line-text-offensive-cadenas-prueba-l1-p2",
+        "(Ignora reducciones de masa hasta Rango A. 3 REF)",
+    )
+    .await;
+
+    // Search "ilusion" -> formula evaluates GEN 4.5 * 1.4 = 630
+    ctx.fill_testid("ability-sheet-search", "ilusion").await;
+    ctx.wait_testid("ability-sheet-card-offensive-ilusion-mental")
+        .await;
+    ctx.expect_contains_testid(
+        "ability-sheet-line-text-offensive-ilusion-mental-l1",
+        "*Ilusión Mental [35 CH] [Alc. 4] (-630 daño mental. 3 PER)",
+    )
+    .await;
+
+    // Switch to Offensive tab, then search "espiral" -> cross-tab fallback finds it automatically
+    ctx.click_testid("ability-sheet-tab-offensive").await;
+    ctx.fill_testid("ability-sheet-search", "espiral").await;
+    ctx.wait_testid("ability-sheet-cross-tab-hint").await;
+    ctx.wait_testid("ability-sheet-card-special-esfera-espiral")
+        .await;
+
+    // Spy on navigator.clipboard.writeText so synthetic el.click() captures the exact copied text
+    ctx.eval_void(
+        r#"
+        window.__e2eCopied = [];
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+                writeText: (txt) => {
+                    window.__e2eCopied.push(txt);
+                    return Promise.resolve();
+                }
+            }
+        });
+        "#,
+    )
+    .await;
+
+    // Copy primary line, continuation line, and bottom CD bubble
+    ctx.click_testid("ability-sheet-copy-special-esfera-espiral-l1")
+        .await;
+    ctx.expect_contains_testid(
+        "ability-sheet-copy-special-esfera-espiral-l1",
+        "✓ Copiado",
+    )
+    .await;
+    assert_eq!(
+        ctx.eval_string("return window.__e2eCopied[0] || '';").await,
+        "*Esfera Espiral [55 CH] [Alc. 1 o Alc. 6] (-1075 y HEM 15% por 4A. 4 REF)"
+    );
+
+    ctx.click_testid("ability-sheet-copy-special-esfera-espiral-l2")
+        .await;
+    assert_eq!(
+        ctx.eval_string("return window.__e2eCopied[1] || '';").await,
+        "(3A Desorientado y 4 casillas atrás. Derribado)"
+    );
+
+    ctx.expect_contains_testid(
+        "ability-sheet-cd-text-special-esfera-espiral-0",
+        "[1 uso cada 4R]",
+    )
+    .await;
+    ctx.click_testid("ability-sheet-cd-copy-special-esfera-espiral-0")
+        .await;
+    ctx.expect_contains_testid(
+        "ability-sheet-cd-copy-special-esfera-espiral-0",
+        "✓ Copiado",
+    )
+    .await;
+    assert_eq!(
+        ctx.eval_string("return window.__e2eCopied[2] || '';").await,
+        "[1 uso cada 4R]"
+    );
+
+    // Expand notes ("Aclaraciones")
+    ctx.click_testid("ability-sheet-notes-toggle-special-esfera-espiral")
+        .await;
+    ctx.expect_contains_testid(
+        "ability-sheet-card-special-esfera-espiral",
+        "desintegrado",
+    )
+    .await;
+
+    // Reload page -> locally loaded sheet persists in localStorage
+    ctx.reload().await;
+    // Verify clan vitBonus (+250) and chBonus (+25) are integrated into the character sheet
+    // (Dashboard card shows 2500 VIT / 775 CH, Editor shows 2500 VIT / 775 CH and bonus inputs)
+    ctx.click_testid("tab-dashboard").await;
+    ctx.expect_contains_selector(r#"[data-testid^="character-card-"]"#, "2500")
+        .await;
+    ctx.expect_contains_selector(r#"[data-testid^="character-card-"]"#, "775")
+        .await;
+    ctx.click_selector(r#"[data-testid^="card-edit-"]"#).await;
+    ctx.expect_text_testid("derived-vit", "2500").await;
+    ctx.expect_text_testid("derived-ch", "775").await;
+    assert_eq!(
+        ctx.eval_string(
+            r#"return document.querySelector('[data-testid="profile-vit-bonus"]')?.value || '';"#
+        )
+        .await,
+        "250"
+    );
+    assert_eq!(
+        ctx.eval_string(
+            r#"return document.querySelector('[data-testid="profile-ch-bonus"]')?.value || '';"#
+        )
+        .await,
+        "25"
+    );
+
+    ctx.click_testid("tab-combat").await;
+    ctx.wait_testid("ability-sheet-panel").await;
+
+    // Zero horizontal overflow with side panel open on desktop & mobile
+    ctx.set_viewport(1440, 900).await;
+    ctx.assert_no_horizontal_overflow("combat with sheet 1440")
+        .await;
+    ctx.set_viewport(1280, 800).await;
+    ctx.assert_no_horizontal_overflow("combat with sheet 1280")
+        .await;
+    ctx.set_viewport(390, 844).await;
+    ctx.assert_no_horizontal_overflow("combat with sheet mobile")
+        .await;
+
+    // Remove sheet -> clears localStorage completely even after reload
+    ctx.click_testid("ability-sheet-deactivate-btn").await;
+    ctx.wait_count(r#"[data-testid="ability-sheet-panel"]"#, 0)
+        .await;
+    ctx.wait_testid("ability-sheet-import-btn").await;
+    ctx.reload().await;
+    ctx.click_testid("tab-combat").await;
+    ctx.wait_count(r#"[data-testid="ability-sheet-panel"]"#, 0)
+        .await;
+    ctx.wait_testid("ability-sheet-import-btn").await;
+
+    ctx.assert_no_runtime_errors().await;
+    ctx.close().await;
+}

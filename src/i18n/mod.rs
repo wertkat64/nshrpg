@@ -560,6 +560,7 @@ pub fn get_localized_markdown_template(locale: AppLocale) -> String {
             village: "Konohagakure".to_string(),
             ninja_rank: "Chūnin".to_string(),
             specialty: t(locale, "md_template_specialty"),
+            ..CharacterProfile::default()
         },
         stats: StatsMap {
             NIN: 4.5,

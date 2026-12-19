@@ -1,3 +1,4 @@
+pub mod ability_sheet;
 pub mod app;
 pub mod catalog;
 pub mod characters;

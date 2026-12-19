@@ -154,11 +154,11 @@ pub fn DashboardView(
                                         <dl class="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                                             <div class="rounded-lg border border-edge bg-panel-soft px-2 py-1.5 text-center">
                                                 <dt class="text-[11px] text-muted">{t(loc, "derived_vit_title")}</dt>
-                                                <dd class="text-sm font-bold tabular-nums text-accent">{calc.derived.vit}</dd>
+                                                <dd class="text-sm font-bold tabular-nums text-accent">{(calc.derived.vit + character.profile.vit_bonus).max(1)}</dd>
                                             </div>
                                             <div class="rounded-lg border border-edge bg-panel-soft px-2 py-1.5 text-center">
                                                 <dt class="text-[11px] text-muted">{t(loc, "derived_ch_title")}</dt>
-                                                <dd class="text-sm font-bold tabular-nums text-accent">{calc.derived.ch}</dd>
+                                                <dd class="text-sm font-bold tabular-nums text-accent">{(calc.derived.ch + character.profile.ch_bonus).max(0)}</dd>
                                             </div>
                                             <div class="rounded-lg border border-edge bg-panel-soft px-2 py-1.5 text-center">
                                                 <dt class="text-[11px] text-muted">{t(loc, "derived_speed_short")}</dt>

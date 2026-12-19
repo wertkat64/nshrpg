@@ -88,6 +88,7 @@ fn character_storage_crud_migration_corruption_recovery_and_slugify() {
             village: "Konohagakure".to_string(),
             ninja_rank: "Chunin".to_string(),
             specialty: "Tactics".to_string(),
+            ..CharacterProfile::default()
         },
         stats,
         techniques: Vec::new(),
