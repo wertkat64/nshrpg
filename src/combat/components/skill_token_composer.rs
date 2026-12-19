@@ -4,16 +4,42 @@ use leptos::prelude::*;
 
 use crate::catalog::requirements::normalize_search_text;
 use crate::catalog::types::CatalogIndex;
-use crate::combat::constants::{COOLDOWN_PRESET_KEYS, cooldown_preset};
+use crate::combat::constants::{
+    COOLDOWN_PRESET_KEYS, DURATION_QUICK_PRESETS, MAX_EFFECT_DURATION_VALUE,
+    MIN_SKILL_SUGGESTION_QUERY_CHARS, cooldown_preset,
+};
 use crate::combat::engine::{
-    InferredSkillDefaults, SkillSuggestion, SkillSuggestionSource, format_cooldown_spec_short,
+    InferredSkillDefaults, SkillSuggestion, SkillSuggestionSource, clean_skill_query,
+    extract_catalog_duration_specs, format_cooldown_spec_short, format_duration_spec_short,
     search_skill_suggestions, spec_to_preset_key,
 };
 use crate::combat::types::{
     CombatLogToken, CombatTokenKind, CooldownKind, CooldownPresetKey, DerivedCombatantState,
+    DurationKind, DurationSpec,
 };
 use crate::i18n::{AppLocale, t, t_args, use_i18n};
+use crate::rules::CharacterTechnique;
 use crate::time_util::generate_id;
+
+fn lookup_token_duration_options(
+    skill_key: &str,
+    combatant: &DerivedCombatantState,
+    catalog_index: Option<&CatalogIndex>,
+) -> Vec<DurationSpec> {
+    if let Some(tech) = catalog_index.and_then(|idx| idx.by_id.get(skill_key)) {
+        return extract_catalog_duration_specs(&tech.description);
+    }
+    if let Some(custom_id) = skill_key.strip_prefix("sheet-") {
+        for tech in &combatant.roster.sheet_techniques {
+            if let CharacterTechnique::Custom(c) = tech
+                && c.id == custom_id
+            {
+                return extract_catalog_duration_specs(&c.description);
+            }
+        }
+    }
+    Vec::new()
+}
 
 pub fn create_ui_token_id() -> String {
     generate_id("tok")
@@ -27,9 +53,11 @@ pub fn defaults_to_token(defaults: &InferredSkillDefaults) -> CombatLogToken {
         kind: defaults.token_kind,
         ch_cost: defaults.ch_cost,
         cooldown_spec: cooldown_preset(defaults.cooldown_preset_key),
+        duration_spec: defaults.duration_spec,
         ended_at_round: None,
         consumes_action: defaults.consumes_action,
         consumes_nca: defaults.consumes_nca,
+        is_anticipation: defaults.is_anticipation,
         consumes_int_tool: defaults.consumes_int_tool,
         is_flee_action: defaults.is_flee_action,
     }
@@ -52,9 +80,11 @@ pub fn create_custom_token(raw_text: &str) -> CombatLogToken {
         kind: CombatTokenKind::Custom,
         ch_cost: 0,
         cooldown_spec: cooldown_preset(CooldownPresetKey::None),
+        duration_spec: DurationSpec::default(),
         ended_at_round: None,
         consumes_action: true,
         consumes_nca: false,
+        is_anticipation: false,
         consumes_int_tool: false,
         is_flee_action: false,
     }
@@ -87,6 +117,12 @@ pub fn token_chip_classes(kind: CombatTokenKind) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenPopoverKind {
+    Cooldown,
+    Duration,
+}
+
 #[component]
 pub fn SkillTokenComposer(
     combatant: Signal<DerivedCombatantState>,
@@ -98,18 +134,23 @@ pub fn SkillTokenComposer(
     on_add_token: Callback<(CombatLogToken, Option<InferredSkillDefaults>)>,
     on_remove_token: Callback<String>,
     on_change_token_cooldown: Callback<(String, CooldownPresetKey)>,
+    on_change_token_duration: Callback<(String, DurationSpec)>,
     on_submit_immediate: Callback<Option<CombatLogToken>>,
     #[prop(optional)] on_escape: Option<Callback<()>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let is_focused = RwSignal::new(false);
     let highlighted_idx = RwSignal::new(0usize);
-    let open_cd_token_id: RwSignal<Option<String>> = RwSignal::new(None);
+    let open_popover: RwSignal<Option<(String, TokenPopoverKind)>> = RwSignal::new(None);
+    let custom_dur_input: RwSignal<String> = RwSignal::new("2".to_string());
     let input_ref: NodeRef<html::Input> = NodeRef::new();
 
     let suggestions = Memo::new(move |_| {
+        if !is_focused.get() {
+            return Vec::new();
+        }
         let q = query.get();
-        if !is_focused.get() && q.trim().is_empty() {
+        if clean_skill_query(&q).chars().count() < MIN_SKILL_SUGGESTION_QUERY_CHARS {
             return Vec::new();
         }
         let c = combatant.get();
@@ -117,12 +158,20 @@ pub fn SkillTokenComposer(
         search_skill_suggestions(&q, &c, idx.as_deref(), i18n.get(), 8)
     });
 
+    let show_min_chars_hint = Memo::new(move |_| {
+        if !is_focused.get() {
+            return false;
+        }
+        let len = clean_skill_query(&query.get()).chars().count();
+        len > 0 && len < MIN_SKILL_SUGGESTION_QUERY_CHARS
+    });
+
     let commit_suggestion = move |item: SkillSuggestion| {
         let tok = defaults_to_token(&item.defaults);
         on_add_token.run((tok, Some(item.defaults)));
         on_query_change.run(String::new());
         highlighted_idx.set(0);
-        open_cd_token_id.set(None);
+        open_popover.set(None);
         if let Some(el) = input_ref.get() {
             let _ = el.focus();
         }
@@ -173,7 +222,7 @@ pub fn SkillTokenComposer(
                 };
                 on_submit_immediate.run(pending);
                 highlighted_idx.set(0);
-                open_cd_token_id.set(None);
+                open_popover.set(None);
             }
             "Backspace" if query.get_untracked().is_empty() => {
                 let cur_tokens = tokens.get_untracked();
@@ -181,15 +230,19 @@ pub fn SkillTokenComposer(
                     ev.prevent_default();
                     let last_id = last.id.clone();
                     on_remove_token.run(last_id.clone());
-                    if open_cd_token_id.get_untracked().as_deref() == Some(last_id.as_str()) {
-                        open_cd_token_id.set(None);
+                    if open_popover
+                        .get_untracked()
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &last_id)
+                    {
+                        open_popover.set(None);
                     }
                 }
             }
             "Escape" => {
-                if open_cd_token_id.get_untracked().is_some() {
+                if open_popover.get_untracked().is_some() {
                     ev.prevent_default();
-                    open_cd_token_id.set(None);
+                    open_popover.set(None);
                     return;
                 }
                 if is_focused.get_untracked() && !query.get_untracked().is_empty() {
@@ -208,6 +261,25 @@ pub fn SkillTokenComposer(
 
     view! {
         <div class="relative">
+            {move || {
+                if !show_min_chars_hint.get() {
+                    return None;
+                }
+                let loc = i18n.get();
+                Some(view! {
+                    <div
+                        class="absolute bottom-full left-0 right-0 z-30 mb-1.5 rounded-xl border border-edge bg-panel px-3 py-2 text-xs text-muted shadow-xl"
+                        data-testid="combat-form-min-chars-hint"
+                    >
+                        {t_args(
+                            loc,
+                            "combat_composer_min_chars_hint",
+                            &[("min", MIN_SKILL_SUGGESTION_QUERY_CHARS.to_string())],
+                        )}
+                    </div>
+                })
+            }}
+
             {move || {
                 let list = suggestions.get();
                 if !is_focused.get() || list.is_empty() {
@@ -280,23 +352,46 @@ pub fn SkillTokenComposer(
             >
                 {move || {
                     let loc = i18n.get();
-                    let open_cd = open_cd_token_id.get();
+                    let cur_pop = open_popover.get();
+                    let cur_combatant = combatant.get();
+                    let cur_catalog = catalog_index.get();
                     tokens
                         .get()
                         .into_iter()
                         .map(|tok| {
                             let preset_key = spec_to_preset_key(tok.cooldown_spec);
                             let has_cd = tok.cooldown_spec.kind != CooldownKind::None;
-                            let is_cd_open = open_cd.as_deref() == Some(tok.id.as_str());
+                            let has_dur = tok.duration_spec.kind != DurationKind::None;
+                            let detected_dur_options = lookup_token_duration_options(
+                                &tok.skill_key,
+                                &cur_combatant,
+                                cur_catalog.as_deref(),
+                            );
+                            let has_alt_dur_options = detected_dur_options.len() >= 2;
+                            let is_cd_open = cur_pop
+                                .as_ref()
+                                .is_some_and(|(id, kind)| id == &tok.id && *kind == TokenPopoverKind::Cooldown);
+                            let is_dur_open = cur_pop
+                                .as_ref()
+                                .is_some_and(|(id, kind)| id == &tok.id && *kind == TokenPopoverKind::Duration);
                             let chip_tid = format!("combat-form-token-{}", tok.id);
                             let q1xc_tid = format!("combat-form-token-1xc-{}", tok.id);
+                            let dur_tid = format!("combat-form-token-dur-{}", tok.id);
                             let cd_tid = format!("combat-form-token-cd-{}", tok.id);
                             let rem_tid = format!("combat-form-token-remove-{}", tok.id);
 
                             let tid_1xc = tok.id.clone();
+                            let tid_dur = tok.id.clone();
                             let tid_cd = tok.id.clone();
                             let tid_rem = tok.id.clone();
-                            let tid_pop = tok.id.clone();
+                            let tid_pop_cd = tok.id.clone();
+                            let tid_pop_dur = tok.id.clone();
+                            let cur_dur_spec = tok.duration_spec;
+                            let initial_custom_val = if cur_dur_spec.value > 0 {
+                                cur_dur_spec.value.to_string()
+                            } else {
+                                "2".to_string()
+                            };
 
                             view! {
                                 <span
@@ -320,6 +415,41 @@ pub fn SkillTokenComposer(
 
                                     <button
                                         type="button"
+                                        class=if has_dur {
+                                            "cursor-pointer rounded bg-amber-400 px-1 text-[10px] font-bold text-bg"
+                                        } else {
+                                            "cursor-pointer rounded bg-panel/70 px-1 text-[10px] text-muted hover:text-ink"
+                                        }
+                                        title=t(loc, "combat_token_dur_aria")
+                                        aria-expanded=is_dur_open.to_string()
+                                        data-testid=dur_tid
+                                        on:click=move |_| {
+                                            let opening = !open_popover
+                                                .get_untracked()
+                                                .as_ref()
+                                                .is_some_and(|(id, k)| id == &tid_dur && *k == TokenPopoverKind::Duration);
+                                            if opening {
+                                                custom_dur_input.set(initial_custom_val.clone());
+                                                open_popover.set(Some((tid_dur.clone(), TokenPopoverKind::Duration)));
+                                            } else {
+                                                open_popover.set(None);
+                                            }
+                                        }
+                                    >
+                                        {if has_dur {
+                                            let short = format_duration_spec_short(tok.duration_spec, loc);
+                                            if has_alt_dur_options {
+                                                format!("{short} ▾")
+                                            } else {
+                                                short
+                                            }
+                                        } else {
+                                            t(loc, "combat_token_dur_short")
+                                        }}
+                                    </button>
+
+                                    <button
+                                        type="button"
                                         class=if has_cd {
                                             "cursor-pointer rounded bg-accent px-1 text-[10px] font-bold text-bg"
                                         } else {
@@ -329,11 +459,14 @@ pub fn SkillTokenComposer(
                                         aria-expanded=is_cd_open.to_string()
                                         data-testid=cd_tid
                                         on:click=move |_| {
-                                            open_cd_token_id.update(|cur| {
-                                                if cur.as_deref() == Some(tid_cd.as_str()) {
+                                            open_popover.update(|cur| {
+                                                if cur
+                                                    .as_ref()
+                                                    .is_some_and(|(id, k)| id == &tid_cd && *k == TokenPopoverKind::Cooldown)
+                                                {
                                                     *cur = None;
                                                 } else {
-                                                    *cur = Some(tid_cd.clone());
+                                                    *cur = Some((tid_cd.clone(), TokenPopoverKind::Cooldown));
                                                 }
                                             });
                                         }
@@ -352,13 +485,149 @@ pub fn SkillTokenComposer(
                                         data-testid=rem_tid
                                         on:click=move |_| {
                                             on_remove_token.run(tid_rem.clone());
-                                            if open_cd_token_id.get_untracked().as_deref() == Some(tid_rem.as_str()) {
-                                                open_cd_token_id.set(None);
+                                            if open_popover
+                                                .get_untracked()
+                                                .as_ref()
+                                                .is_some_and(|(id, _)| id == &tid_rem)
+                                            {
+                                                open_popover.set(None);
                                             }
                                         }
                                     >
                                         "×"
                                     </button>
+
+                                    {is_dur_open.then(|| {
+                                        let tid_pt = tid_pop_dur.clone();
+                                        let tid_act = tid_pop_dur.clone();
+                                        let custom_input_tid = format!("combat-form-token-dur-input-{}", tok.id);
+                                        let custom_pt_tid = format!("combat-form-token-dur-apply-pt-{}", tok.id);
+                                        let custom_act_tid = format!("combat-form-token-dur-apply-act-{}", tok.id);
+                                        view! {
+                                            <div
+                                                class="absolute left-0 top-full z-40 mt-1 flex min-w-[240px] flex-col gap-2 rounded-lg border border-edge bg-panel p-2 shadow-xl"
+                                                role="menu"
+                                            >
+                                                {has_alt_dur_options.then(|| {
+                                                    let opts = detected_dur_options.clone();
+                                                    let tid_skill_opts = tid_pop_dur.clone();
+                                                    view! {
+                                                        <div
+                                                            class="flex flex-col gap-1 border-b border-edge pb-1.5"
+                                                            data-testid=format!("combat-form-token-dur-detected-{}", tok.id)
+                                                        >
+                                                            <span class="text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                                                                {t(loc, "combat_dur_detected_options")}
+                                                            </span>
+                                                            <div class="flex flex-wrap gap-1">
+                                                                {opts.into_iter().map(|spec| {
+                                                                    let tid_opt = tid_skill_opts.clone();
+                                                                    let active = cur_dur_spec == spec;
+                                                                    view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class=if active {
+                                                                                "cursor-pointer rounded bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-bg"
+                                                                            } else {
+                                                                                "cursor-pointer rounded border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-400 hover:text-bg"
+                                                                            }
+                                                                            on:click=move |_| {
+                                                                                on_change_token_duration.run((tid_opt.clone(), spec));
+                                                                                open_popover.set(None);
+                                                                            }
+                                                                        >
+                                                                            {format_duration_spec_short(spec, loc)}
+                                                                        </button>
+                                                                    }
+                                                                }).collect_view()}
+                                                            </div>
+                                                        </div>
+                                                    }
+                                                })}
+
+                                                <div class="flex flex-wrap gap-1">
+                                                    {DURATION_QUICK_PRESETS.iter().copied().map(|spec| {
+                                                        let tid_opt = tid_pop_dur.clone();
+                                                        let active = cur_dur_spec == spec;
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                class=if active {
+                                                                    "cursor-pointer rounded bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-bg"
+                                                                } else {
+                                                                    "cursor-pointer rounded border border-edge bg-panel-soft px-2 py-0.5 text-[11px] text-ink hover:border-amber-400"
+                                                                }
+                                                                on:click=move |_| {
+                                                                    on_change_token_duration.run((tid_opt.clone(), spec));
+                                                                    open_popover.set(None);
+                                                                }
+                                                            >
+                                                                {format_duration_spec_short(spec, loc)}
+                                                            </button>
+                                                        }
+                                                    }).collect_view()}
+                                                </div>
+
+                                                <div class="flex items-center gap-1.5 border-t border-edge pt-1.5">
+                                                    <input
+                                                        type="number"
+                                                        min="1"
+                                                        max=MAX_EFFECT_DURATION_VALUE
+                                                        class="w-14 rounded border border-edge bg-panel-soft px-1.5 py-0.5 text-center text-xs tabular-nums text-ink"
+                                                        data-testid=custom_input_tid
+                                                        prop:value=move || custom_dur_input.get()
+                                                        on:input=move |ev| custom_dur_input.set(event_target_value(&ev))
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        class="cursor-pointer rounded border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-400 hover:text-bg"
+                                                        data-testid=custom_pt_tid
+                                                        on:click=move |_| {
+                                                            let val = custom_dur_input
+                                                                .get_untracked()
+                                                                .trim()
+                                                                .parse::<i32>()
+                                                                .unwrap_or(1)
+                                                                .clamp(1, MAX_EFFECT_DURATION_VALUE);
+                                                            on_change_token_duration.run((
+                                                                tid_pt.clone(),
+                                                                DurationSpec {
+                                                                    kind: DurationKind::RoundsPt,
+                                                                    value: val,
+                                                                },
+                                                            ));
+                                                            open_popover.set(None);
+                                                        }
+                                                    >
+                                                        {t(loc, "combat_dur_unit_pt")}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="cursor-pointer rounded border border-sky-400/60 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-400 hover:text-bg"
+                                                        data-testid=custom_act_tid
+                                                        on:click=move |_| {
+                                                            let val = custom_dur_input
+                                                                .get_untracked()
+                                                                .trim()
+                                                                .parse::<i32>()
+                                                                .unwrap_or(1)
+                                                                .clamp(1, MAX_EFFECT_DURATION_VALUE);
+                                                            on_change_token_duration.run((
+                                                                tid_act.clone(),
+                                                                DurationSpec {
+                                                                    kind: DurationKind::Actions,
+                                                                    value: val,
+                                                                },
+                                                            ));
+                                                            open_popover.set(None);
+                                                        }
+                                                    >
+                                                        {t(loc, "combat_dur_unit_actions")}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        }
+                                    })}
 
                                     {is_cd_open.then(|| view! {
                                         <div
@@ -366,7 +635,7 @@ pub fn SkillTokenComposer(
                                             role="menu"
                                         >
                                             {COOLDOWN_PRESET_KEYS.into_iter().map(|key| {
-                                                let tid_opt = tid_pop.clone();
+                                                let tid_opt = tid_pop_cd.clone();
                                                 let active = preset_key == key;
                                                 view! {
                                                     <button
@@ -378,7 +647,7 @@ pub fn SkillTokenComposer(
                                                         }
                                                         on:click=move |_| {
                                                             on_change_token_cooldown.run((tid_opt.clone(), key));
-                                                            open_cd_token_id.set(None);
+                                                            open_popover.set(None);
                                                         }
                                                     >
                                                         {preset_short_label(key)}

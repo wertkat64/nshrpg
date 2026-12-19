@@ -2,14 +2,15 @@ use nshrpg::combat::constants::{COMBAT_STORAGE_KEY, LEGACY_COMBAT_STORAGE_KEY};
 use nshrpg::combat::engine::{
     CombatAction, CombatLogEntryDraft, ESSENTIAL_ACTIONS, EssentialActionKey, combat_reducer,
     compute_turn_order_from_roster, derive_combat_snapshot, evaluate_cooldown_status,
-    extract_catalog_cooldown_presets, infer_from_essential_action,
+    extract_catalog_cooldown_presets, extract_catalog_duration_spec,
+    extract_catalog_duration_specs, infer_from_essential_action, search_skill_suggestions,
 };
 use nshrpg::combat::storage::{
     create_default_setup_draft, load_combat_session_from, save_combat_session_to,
 };
 use nshrpg::combat::types::{
     CombatLogToken, CombatSessionState, CombatStateWithUndo, CombatTokenKind, CombatantRosterEntry,
-    CooldownKind, CooldownSpec, TeamId,
+    CooldownKind, CooldownSpec, DurationKind, DurationSpec, TeamId,
 };
 use nshrpg::i18n::AppLocale;
 use nshrpg::storage_util::{MemoryStorage, StorageLike};
@@ -137,9 +138,11 @@ fn combat_reducer_and_derived_snapshot_track_resources_nca_healing_cooldowns_and
             kind: CombatTokenKind::Skill,
             ch_cost: 150,
             cooldown_spec: chidori_cd,
+            duration_spec: DurationSpec::default(),
             ended_at_round: None,
             consumes_action: true,
             consumes_nca: true,
+            is_anticipation: false,
             consumes_int_tool: false,
             is_flee_action: false,
         }]),
@@ -148,8 +151,10 @@ fn combat_reducer_and_derived_snapshot_track_resources_nca_healing_cooldowns_and
         damage_taken: 0,
         heal_amount: None,
         cooldown_spec: chidori_cd,
+        duration_spec: DurationSpec::default(),
         consumes_action: true,
         consumes_nca: true,
+        is_anticipation: false,
         consumes_int_tool: false,
         is_flee_action: false,
     };
@@ -169,8 +174,10 @@ fn combat_reducer_and_derived_snapshot_track_resources_nca_healing_cooldowns_and
         damage_taken: 300,
         heal_amount: None,
         cooldown_spec: CooldownSpec::default(),
+        duration_spec: DurationSpec::default(),
         consumes_action: false,
         consumes_nca: false,
+        is_anticipation: false,
         consumes_int_tool: false,
         is_flee_action: false,
     };
@@ -202,8 +209,10 @@ fn combat_reducer_and_derived_snapshot_track_resources_nca_healing_cooldowns_and
         damage_taken: 0,
         heal_amount: Some(500),
         cooldown_spec: CooldownSpec::default(),
+        duration_spec: DurationSpec::default(),
         consumes_action: false,
         consumes_nca: false,
+        is_anticipation: false,
         consumes_int_tool: true,
         is_flee_action: false,
     };
@@ -266,4 +275,358 @@ fn combat_storage_persists_v2_and_migrates_legacy_v1() {
     assert!(!migrated.recovered_from_corruption);
     assert_eq!(migrated.setup_draft.slots.len(), 2);
     assert_eq!(migrated.setup_draft.slots[0].name, "Old Attacker");
+}
+
+fn simple_action_draft(
+    combatant_id: &str,
+    name: &str,
+    consumes_action: bool,
+    consumes_nca: bool,
+    is_anticipation: bool,
+) -> CombatLogEntryDraft {
+    CombatLogEntryDraft {
+        round: None,
+        combatant_id: combatant_id.to_string(),
+        skill_key: name.to_lowercase(),
+        skill_name: name.to_string(),
+        tokens: None,
+        ch_cost: 0,
+        extra_ch_cost: 0,
+        damage_taken: 0,
+        heal_amount: None,
+        cooldown_spec: CooldownSpec::default(),
+        duration_spec: DurationSpec::default(),
+        consumes_action,
+        consumes_nca,
+        is_anticipation,
+        consumes_int_tool: false,
+        is_flee_action: false,
+    }
+}
+
+#[test]
+fn duration_extraction_recognizes_spanish_pt_rounds_and_actions_patterns() {
+    assert_eq!(
+        extract_catalog_duration_spec(
+            "El clon permanece en el campo hasta finalizar el próximo turno propio del usuario."
+        ),
+        DurationSpec {
+            kind: DurationKind::RoundsPt,
+            value: 1,
+        }
+    );
+    assert_eq!(
+        extract_catalog_duration_spec(
+            "Deja terreno incendiado hasta finalizar el próximo segundo turno propio del usuario."
+        ),
+        DurationSpec {
+            kind: DurationKind::RoundsPt,
+            value: 2,
+        }
+    );
+    assert_eq!(
+        extract_catalog_duration_spec(
+            "Se mantiene hasta la finalización del tercer turno propio."
+        ),
+        DurationSpec {
+            kind: DurationKind::RoundsPt,
+            value: 3,
+        }
+    );
+    assert_eq!(
+        extract_catalog_duration_spec(
+            "Provoca una quemadura durante 5 acciones generales."
+        ),
+        DurationSpec {
+            kind: DurationKind::Actions,
+            value: 5,
+        }
+    );
+    assert_eq!(
+        extract_catalog_duration_spec("Permanece oculta durante 2 rondas."),
+        DurationSpec {
+            kind: DurationKind::RoundsPt,
+            value: 2,
+        }
+    );
+    assert_eq!(
+        extract_catalog_duration_spec("Ataque directo sin duración adicional."),
+        DurationSpec::default()
+    );
+
+    // Dual-mode technique (e.g. Fuyū Nōryoku): detects BOTH "5 acciones" (primary) and "1 PT" (alternate)
+    let fuyu_specs = extract_catalog_duration_specs(
+        "El usuario adquiere posición elevada durante 5 acciones. Una vez por combate la duración de la habilidad será hasta finalizar el próximo turno propio del usuario.",
+    );
+    assert_eq!(
+        fuyu_specs,
+        vec![
+            DurationSpec {
+                kind: DurationKind::Actions,
+                value: 5,
+            },
+            DurationSpec {
+                kind: DurationKind::RoundsPt,
+                value: 1,
+            },
+        ]
+    );
+}
+
+#[test]
+fn action_duration_counts_only_non_anticipation_actions_and_triggers_post_effect_cd() {
+    let mut state = CombatStateWithUndo {
+        session: Some(make_session()),
+        undo_stack: Vec::new(),
+    };
+
+    let post_cd = CooldownSpec {
+        kind: CooldownKind::PostEffectRounds,
+        interval_rounds: 2,
+        max_uses_per_combat: None,
+    };
+    let burn_dur = DurationSpec {
+        kind: DurationKind::Actions,
+        value: 3,
+    };
+
+    // Sasuke (d1) applies a 3-action effect with 2R+ post-effect CD in R1
+    let mut cast = simple_action_draft("d1", "Quemadura", true, false, false);
+    cast.duration_spec = burn_dur;
+    cast.cooldown_spec = post_cd;
+    state = combat_reducer(state, CombatAction::AddLogEntry { entry: cast });
+
+    // The casting entry itself does not decrement its own duration
+    let snap0 = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap0.active_effects.len(), 1);
+    assert_eq!(snap0.active_effects[0].remaining, 3);
+
+    // Free defensive reaction -> ignored
+    state = combat_reducer(
+        state,
+        CombatAction::AddLogEntry {
+            entry: simple_action_draft("a1", "Evadir", false, false, false),
+        },
+    );
+    // NCA action -> ignored
+    state = combat_reducer(
+        state,
+        CombatAction::AddLogEntry {
+            entry: simple_action_draft("a1", "Kibaku", false, true, false),
+        },
+    );
+    // Anticipation -> spends 1 team action for attacker, but does NOT decrement duration
+    state = combat_reducer(
+        state,
+        CombatAction::AddLogEntry {
+            entry: simple_action_draft("a1", "Anticipación", true, false, true),
+        },
+    );
+
+    let snap1 = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap1.attacker_team.actions_used, 1);
+    assert_eq!(snap1.active_effects.len(), 1);
+    assert_eq!(snap1.active_effects[0].remaining, 3);
+
+    // 1st qualifying action (Naruto ACC) -> 2 remaining
+    state = combat_reducer(
+        state,
+        CombatAction::AddLogEntry {
+            entry: simple_action_draft("a1", "Kunai", true, false, false),
+        },
+    );
+    let snap2 = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap2.active_effects[0].remaining, 2);
+
+    // Advance to Round 2 (Sasuke PT -> Naruto PT -> R2)
+    state = combat_reducer(state, CombatAction::PassTurn);
+    state = combat_reducer(state, CombatAction::PassTurn);
+    assert_eq!(state.session.as_ref().unwrap().round, 2);
+
+    // 2nd qualifying action (Sasuke ACC in R2) -> 1 remaining
+    state = combat_reducer(
+        state,
+        CombatAction::AddLogEntry {
+            entry: simple_action_draft("d1", "Shuriken", true, false, false),
+        },
+    );
+    let snap3 = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap3.active_effects[0].remaining, 1);
+
+    // 3rd qualifying action (Naruto ACC in R2) -> effect expires in R2, triggering 2R+ CD -> available in R4
+    state = combat_reducer(
+        state,
+        CombatAction::AddLogEntry {
+            entry: simple_action_draft("a1", "Atacar", true, false, false),
+        },
+    );
+    let snap4 = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert!(snap4.active_effects.is_empty());
+    let sasuke = snap4.combatants_by_id.get("d1").unwrap();
+    assert_eq!(sasuke.active_cooldowns.len(), 1);
+    assert!(!sasuke.active_cooldowns[0].is_sustained_active);
+    assert_eq!(sasuke.active_cooldowns[0].ended_at_round, Some(2));
+    assert_eq!(sasuke.active_cooldowns[0].available_at_round, Some(4));
+}
+
+#[test]
+fn pt_duration_expires_on_exact_caster_pt_and_handles_early_clone_destruction_cd() {
+    // Turn order: d1 (Sasuke, VEL 10) first, a1 (Naruto, VEL 8) second
+    let mut state = CombatStateWithUndo {
+        session: Some(make_session()),
+        undo_stack: Vec::new(),
+    };
+
+    let clone_cd = CooldownSpec {
+        kind: CooldownKind::PostEffectRounds,
+        interval_rounds: 3,
+        max_uses_per_combat: None,
+    };
+
+    // 1. Sasuke casts Clone in R1: 1 PT + 3R+ post-effect CD
+    let mut sasuke_clone = simple_action_draft("d1", "Kage Bunshin", true, false, false);
+    sasuke_clone.duration_spec = DurationSpec {
+        kind: DurationKind::RoundsPt,
+        value: 1,
+    };
+    sasuke_clone.cooldown_spec = clone_cd;
+    state = combat_reducer(state, CombatAction::AddLogEntry { entry: sasuke_clone });
+
+    // 2. Sasuke also casts Burned Terrain in R1: 2 PT (no CD) -> ends at Sasuke's R3 PT
+    let mut terrain = simple_action_draft("d1", "Terreno Incendiado", true, false, false);
+    terrain.duration_spec = DurationSpec {
+        kind: DurationKind::RoundsPt,
+        value: 2,
+    };
+    state = combat_reducer(state, CombatAction::AddLogEntry { entry: terrain });
+
+    // 3. Naruto (2nd in turn order) casts Clone in R1: 1 PT + 3R+ post-effect CD
+    let mut naruto_clone = simple_action_draft("a1", "Clon Naruto", true, false, false);
+    naruto_clone.duration_spec = DurationSpec {
+        kind: DurationKind::RoundsPt,
+        value: 1,
+    };
+    naruto_clone.cooldown_spec = clone_cd;
+    state = combat_reducer(state, CombatAction::AddLogEntry { entry: naruto_clone });
+
+    // Test early destruction of Naruto's clone in R1 -> CD starts in R1, available in R4!
+    let naruto_entry_id = state.session.as_ref().unwrap().entries[2].id.clone();
+    let mut early_kill_state = combat_reducer(
+        state.clone(),
+        CombatAction::EndSustainedCooldown {
+            entry_id: naruto_entry_id,
+            token_id: None,
+        },
+    );
+    let snap_early = derive_combat_snapshot(early_kill_state.session.as_ref().unwrap());
+    assert!(snap_early.combatants_by_id["a1"].active_effects.is_empty());
+    let naruto_cd = &snap_early.combatants_by_id["a1"].active_cooldowns[0];
+    assert!(!naruto_cd.is_sustained_active);
+    assert_eq!(naruto_cd.ended_at_round, Some(1));
+    assert_eq!(naruto_cd.available_at_round, Some(4));
+
+    // Persistence round-trip preserves duration_spec and ended_at_round
+    let mut mem = MemoryStorage::new();
+    let save_res = save_combat_session_to(
+        early_kill_state.session.as_ref(),
+        &create_default_setup_draft(),
+        Some(&mut mem),
+    );
+    assert!(save_res.ok);
+    let loaded = load_combat_session_from(Some(&mut mem));
+    let loaded_session = loaded.session.unwrap();
+    assert_eq!(
+        loaded_session.entries[0].duration_spec,
+        DurationSpec {
+            kind: DurationKind::RoundsPt,
+            value: 1,
+        }
+    );
+    assert_eq!(loaded_session.entries[2].ended_at_round, Some(1));
+    early_kill_state = combat_reducer(early_kill_state, CombatAction::Undo);
+    assert_eq!(
+        early_kill_state.session.as_ref().unwrap().entries[2].ended_at_round,
+        None
+    );
+
+    // Continue normal flow: pass Sasuke R1 PT -> Naruto R1 turn -> pass Naruto R1 PT -> Round 2 (Sasuke turn)
+    state = combat_reducer(state, CombatAction::PassTurn);
+    state = combat_reducer(state, CombatAction::PassTurn);
+    assert_eq!(state.session.as_ref().unwrap().round, 2);
+
+    // At start of R2 (Sasuke's turn): Sasuke's clone is STILL active with expires_this_turn = true
+    let snap_r2_sasuke = derive_combat_snapshot(state.session.as_ref().unwrap());
+    let s_clone_ef = snap_r2_sasuke.combatants_by_id["d1"]
+        .active_effects
+        .iter()
+        .find(|e| e.skill_name == "Kage Bunshin")
+        .unwrap();
+    assert!(s_clone_ef.expires_this_turn);
+    assert_eq!(s_clone_ef.expires_at_round, Some(2));
+
+    // Sasuke passes turn in R2 (still R2, now Naruto's turn!):
+    // - Sasuke's clone MUST expire immediately and enter 3R+ CD -> available in R5!
+    // - Sasuke's terrain (2 PT) MUST still be active until R3 PT!
+    // - Naruto's clone MUST be active with expires_this_turn = true!
+    state = combat_reducer(state, CombatAction::PassTurn);
+    assert_eq!(state.session.as_ref().unwrap().round, 2);
+    let snap_r2_naruto = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert!(
+        !snap_r2_naruto.combatants_by_id["d1"]
+            .active_effects
+            .iter()
+            .any(|e| e.skill_name == "Kage Bunshin")
+    );
+    let s_cd = &snap_r2_naruto.combatants_by_id["d1"].active_cooldowns[0];
+    assert!(!s_cd.is_sustained_active);
+    assert_eq!(s_cd.ended_at_round, Some(2));
+    assert_eq!(s_cd.available_at_round, Some(5));
+
+    assert!(
+        snap_r2_naruto.combatants_by_id["d1"]
+            .active_effects
+            .iter()
+            .any(|e| e.skill_name == "Terreno Incendiado" && e.expires_at_round == Some(3))
+    );
+    let n_clone_ef = &snap_r2_naruto.combatants_by_id["a1"].active_effects[0];
+    assert!(n_clone_ef.expires_this_turn);
+    assert_eq!(n_clone_ef.expires_at_round, Some(2));
+
+    // Naruto passes turn in R2 -> advances to Round 3 (Sasuke turn):
+    // - Naruto's clone expires and enters 3R+ CD -> available in R5!
+    // - Sasuke's terrain now has expires_this_turn = true in R3!
+    state = combat_reducer(state, CombatAction::PassTurn);
+    assert_eq!(state.session.as_ref().unwrap().round, 3);
+    let snap_r3_sasuke = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert!(snap_r3_sasuke.combatants_by_id["a1"].active_effects.is_empty());
+    assert_eq!(
+        snap_r3_sasuke.combatants_by_id["a1"].active_cooldowns[0].available_at_round,
+        Some(5)
+    );
+    let terrain_ef = &snap_r3_sasuke.combatants_by_id["d1"].active_effects[0];
+    assert_eq!(terrain_ef.skill_name, "Terreno Incendiado");
+    assert!(terrain_ef.expires_this_turn);
+
+    // Sasuke passes turn in R3 -> Terrain expires!
+    state = combat_reducer(state, CombatAction::PassTurn);
+    let snap_r3_naruto = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert!(snap_r3_naruto.active_effects.is_empty());
+}
+
+#[test]
+fn skill_suggestions_wait_for_minimum_three_characters() {
+    let session = make_session();
+    let snap = derive_combat_snapshot(&session);
+    let sasuke = snap.combatants_by_id.get("d1").unwrap();
+
+    // Queries shorter than 3 chars (ignoring leading prefix symbols) must return empty immediately
+    assert!(search_skill_suggestions("", sasuke, None, AppLocale::Es, 8).is_empty());
+    assert!(search_skill_suggestions("d", sasuke, None, AppLocale::Es, 8).is_empty());
+    assert!(search_skill_suggestions("de", sasuke, None, AppLocale::Es, 8).is_empty());
+    assert!(search_skill_suggestions("*de", sasuke, None, AppLocale::Es, 8).is_empty());
+
+    // At 3+ chars, matching suggestions appear
+    let hits = search_skill_suggestions("*def", sasuke, None, AppLocale::Es, 8);
+    assert!(!hits.is_empty());
+    assert!(hits.iter().any(|h| h.label.contains("Defender")));
 }

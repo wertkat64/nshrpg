@@ -185,13 +185,13 @@ pub fn extract_catalog_cooldown_presets(description: &str) -> Vec<ExtractedCoold
     static LONG_CD_RE: OnceLock<Regex> = OnceLock::new();
 
     let post_effect_re = POST_EFFECT_RE.get_or_init(|| {
-        Regex::new(r"(?i)cada\s+(\d+|un|una|uno|dos|tres|cuatro|cinco|seis)\s+rondas?\b\s+(?:al finalizar|tras finalizar|una vez finalizan?|desde que finalizan?|despu[eé]s de finalizar)").unwrap()
+        Regex::new(r"(?i)cada\s+(\d+|un|una|uno|dos|tres|cuatro|cinco|seis)\s+rondas?\b\s+(?:al finalizar|tras finalizar|una vez finalizan?|desde que finalizan?|despu[eé]s de finalizar|al desaparecer|tras desaparecer|al ser destruid[oa]|tras ser destruid[oa]|una vez destruid[oa]|al desactivar|tras desactivar|una vez terminad[oa])").unwrap()
     });
     let cada_rondas_re = CADA_RONDAS_RE.get_or_init(|| {
         Regex::new(r"(?i)cada\s+(\d+|un|una|uno|dos|tres|cuatro|cinco|seis)\s+rondas?\b").unwrap()
     });
     let post_suffix_re = POST_SUFFIX_RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s+(?:al finalizar|tras finalizar|una vez finalizan?|desde que finalizan?|despu[eé]s de finalizar)").unwrap()
+        Regex::new(r"(?i)^\s+(?:al finalizar|tras finalizar|una vez finalizan?|desde que finalizan?|despu[eé]s de finalizar|al desaparecer|tras desaparecer|al ser destruid[oa]|tras ser destruid[oa]|una vez destruid[oa]|al desactivar|tras desactivar|una vez terminad[oa])").unwrap()
     });
     let per_combat_re = PER_COMBAT_RE.get_or_init(|| {
         Regex::new(r"(?i)\b(\d+|un|una|uno|dos|tres|cuatro|cinco|seis)\s+(?:uso|usos|vez|veces)\s+(?:adicional(?:es)?\s+)?por\s+combate").unwrap()

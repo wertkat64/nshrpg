@@ -1,4 +1,6 @@
-use crate::combat::types::{CooldownKind, CooldownPresetKey, CooldownSpec, TeamId};
+use crate::combat::types::{
+    CooldownKind, CooldownPresetKey, CooldownSpec, DurationKind, DurationSpec, TeamId,
+};
 
 pub const TEAM_IDS: [TeamId; 2] = [TeamId::Attacker, TeamId::Defender];
 pub const MAX_COMBATANTS_PER_TEAM: usize = 2;
@@ -15,6 +17,44 @@ pub const ATEMPORAL_CH_RATIO_THRESHOLD: f64 = 0.25;
 
 pub const SAIGO_LOW_CH_THRESHOLD: i32 = 20;
 pub const SAIGO_LOW_CH_FORCED_COST: i32 = 1;
+
+pub const MAX_EFFECT_DURATION_VALUE: i32 = 20;
+pub const MIN_SKILL_SUGGESTION_QUERY_CHARS: usize = 3;
+
+pub const DURATION_QUICK_PRESETS: &[DurationSpec] = &[
+    DurationSpec {
+        kind: DurationKind::None,
+        value: 0,
+    },
+    DurationSpec {
+        kind: DurationKind::RoundsPt,
+        value: 1,
+    },
+    DurationSpec {
+        kind: DurationKind::RoundsPt,
+        value: 2,
+    },
+    DurationSpec {
+        kind: DurationKind::RoundsPt,
+        value: 3,
+    },
+    DurationSpec {
+        kind: DurationKind::Actions,
+        value: 1,
+    },
+    DurationSpec {
+        kind: DurationKind::Actions,
+        value: 2,
+    },
+    DurationSpec {
+        kind: DurationKind::Actions,
+        value: 3,
+    },
+    DurationSpec {
+        kind: DurationKind::Actions,
+        value: 5,
+    },
+];
 
 pub const COOLDOWN_PRESET_KEYS: [CooldownPresetKey; 8] = [
     CooldownPresetKey::None,

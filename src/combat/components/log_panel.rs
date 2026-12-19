@@ -10,12 +10,12 @@ use crate::combat::components::skill_token_composer::{
 use crate::combat::constants::cooldown_preset;
 use crate::combat::engine::{
     CombatLogEntryDraft, ESSENTIAL_ACTIONS, EssentialActionKey, InferredSkillDefaults,
-    SkillCooldownWarningCode, format_cooldown_spec_short, get_skill_cooldown_warning,
-    infer_from_essential_action, search_skill_suggestions,
+    SkillCooldownWarningCode, format_cooldown_spec_short, format_duration_spec_short,
+    get_skill_cooldown_warning, infer_from_essential_action, search_skill_suggestions,
 };
 use crate::combat::types::{
     CombatLogEntry, CombatLogToken, CombatTokenKind, CooldownKind, CooldownPresetKey,
-    DerivedCombatSnapshot, DerivedCombatantState, TeamId,
+    DerivedCombatSnapshot, DerivedCombatantState, DurationKind, DurationSpec, TeamId,
 };
 use crate::i18n::{AppLocale, t, t_args, use_i18n};
 
@@ -24,12 +24,12 @@ struct DraftState {
     combatant_id: Option<String>,
     round: Option<i32>,
     tokens: Vec<CombatLogToken>,
-    query: String,
     ch_manual_override: Option<String>,
     damage_input: String,
     heal_input: String,
     consumes_action_override: Option<bool>,
     consumes_nca_override: Option<bool>,
+    is_anticipation_override: Option<bool>,
     consumes_int_tool_override: Option<bool>,
     use_extra_ch: Option<bool>,
     show_details: bool,
@@ -41,12 +41,12 @@ struct EditRowState {
     combatant_id: String,
     round: i32,
     tokens: Vec<CombatLogToken>,
-    query: String,
     ch_input: String,
     damage_input: String,
     heal_input: String,
     consumes_action: bool,
     consumes_nca: bool,
+    is_anticipation: bool,
     consumes_int_tool: bool,
     use_extra_ch: bool,
     prior_extra_ch_cost: i32,
@@ -70,6 +70,7 @@ struct TokenSummary {
     ch_sum: i32,
     consumes_action: bool,
     consumes_nca: bool,
+    is_anticipation: bool,
     consumes_int_tool: bool,
 }
 
@@ -77,6 +78,7 @@ fn summarize_tokens(tokens: &[CombatLogToken]) -> TokenSummary {
     let mut ch_sum = 0;
     let mut consumes_action = false;
     let mut consumes_nca = false;
+    let mut is_anticipation = false;
     let mut consumes_int_tool = false;
     for tok in tokens {
         ch_sum += tok.ch_cost;
@@ -86,6 +88,9 @@ fn summarize_tokens(tokens: &[CombatLogToken]) -> TokenSummary {
         if tok.consumes_nca {
             consumes_nca = true;
         }
+        if tok.is_anticipation {
+            is_anticipation = true;
+        }
         if tok.consumes_int_tool {
             consumes_int_tool = true;
         }
@@ -94,6 +99,7 @@ fn summarize_tokens(tokens: &[CombatLogToken]) -> TokenSummary {
         ch_sum,
         consumes_action,
         consumes_nca,
+        is_anticipation: is_anticipation && consumes_action,
         consumes_int_tool,
     }
 }
@@ -115,9 +121,11 @@ fn entry_to_tokens(entry: &CombatLogEntry) -> Vec<CombatLogToken> {
         },
         ch_cost: entry.ch_cost + entry.extra_ch_cost,
         cooldown_spec: entry.cooldown_spec,
+        duration_spec: entry.duration_spec,
         ended_at_round: entry.ended_at_round,
         consumes_action: entry.consumes_action,
         consumes_nca: entry.consumes_nca,
+        is_anticipation: entry.is_anticipation,
         consumes_int_tool: entry.consumes_int_tool,
         is_flee_action: entry.is_flee_action,
     }]
@@ -133,6 +141,7 @@ fn build_payload_from_tokens(
     heal_amount: i32,
     consumes_action: bool,
     consumes_nca: bool,
+    is_anticipation: bool,
     consumes_int_tool: bool,
     use_extra_ch: bool,
     prior_extra_ch_cost: i32,
@@ -150,6 +159,11 @@ fn build_payload_from_tokens(
         .find(|t| t.cooldown_spec.kind != CooldownKind::None)
         .map(|t| t.cooldown_spec)
         .unwrap_or_else(|| cooldown_preset(CooldownPresetKey::None));
+    let primary_dur = tokens
+        .iter()
+        .find(|t| t.duration_spec.kind != DurationKind::None)
+        .map(|t| t.duration_spec)
+        .unwrap_or_default();
     let skill_name = tokens
         .iter()
         .map(|t| t.label.as_str())
@@ -168,8 +182,10 @@ fn build_payload_from_tokens(
         damage_taken,
         heal_amount: (heal_amount > 0).then_some(heal_amount),
         cooldown_spec: primary_cd,
+        duration_spec: primary_dur,
         consumes_action,
         consumes_nca,
+        is_anticipation: is_anticipation && consumes_action,
         consumes_int_tool,
         is_flee_action: is_flee,
     }
@@ -291,7 +307,9 @@ pub fn CombatLogPanel(
     catalog.ensure_loaded();
 
     let draft = RwSignal::new(DraftState::default());
+    let draft_query = RwSignal::new(String::new());
     let edit_row: RwSignal<Option<EditRowState>> = RwSignal::new(None);
+    let edit_query = RwSignal::new(String::new());
     let dragging_entry_id: RwSignal<Option<String>> = RwSignal::new(None);
     let drag_indicator: RwSignal<Option<DragIndicator>> = RwSignal::new(None);
 
@@ -344,7 +362,7 @@ pub fn CombatLogPanel(
         let d = draft.get_untracked();
         let extra = match pending_override {
             Some(opt) => opt,
-            None => resolve_pending_text(&d.query, &combatant),
+            None => resolve_pending_text(&draft_query.get_untracked(), &combatant),
         };
         let mut final_tokens = d.tokens.clone();
         if let Some(tok) = extra {
@@ -363,6 +381,10 @@ pub fn CombatLogPanel(
         let heal = parse_non_neg(&d.heal_input);
         let consumes_action = d.consumes_action_override.unwrap_or(sum.consumes_action);
         let consumes_nca = d.consumes_nca_override.unwrap_or(sum.consumes_nca);
+        let is_anticipation = d
+            .is_anticipation_override
+            .unwrap_or(sum.is_anticipation)
+            && consumes_action;
         let consumes_int = d.consumes_int_tool_override.unwrap_or(sum.consumes_int_tool);
         let use_extra = d
             .use_extra_ch
@@ -377,12 +399,14 @@ pub fn CombatLogPanel(
             heal,
             consumes_action,
             consumes_nca,
+            is_anticipation,
             consumes_int,
             use_extra,
             0,
         );
         on_add_entry.run(payload);
         draft.set(DraftState::default());
+        draft_query.set(String::new());
     };
 
     let open_inline_edit = move |entry: &CombatLogEntry| {
@@ -390,17 +414,18 @@ pub fn CombatLogPanel(
         let fighter = snap.combatants_by_id.get(&entry.combatant_id);
         let total_ch = entry.ch_cost + entry.extra_ch_cost;
         let available_extra = fighter.map(|f| f.extra_ch_remaining).unwrap_or(0) + entry.extra_ch_cost;
+        edit_query.set(String::new());
         edit_row.set(Some(EditRowState {
             entry_id: entry.id.clone(),
             combatant_id: entry.combatant_id.clone(),
             round: entry.round,
             tokens: entry_to_tokens(entry),
-            query: String::new(),
             ch_input: total_ch.to_string(),
             damage_input: entry.damage_taken.to_string(),
             heal_input: entry.heal_amount.unwrap_or(0).to_string(),
             consumes_action: entry.consumes_action,
             consumes_nca: entry.consumes_nca,
+            is_anticipation: entry.is_anticipation,
             consumes_int_tool: entry.consumes_int_tool,
             use_extra_ch: entry.extra_ch_cost > 0 || available_extra > 0,
             prior_extra_ch_cost: entry.extra_ch_cost,
@@ -421,7 +446,7 @@ pub fn CombatLogPanel(
         };
         let extra = match pending_override {
             Some(opt) => opt,
-            None => resolve_pending_text(&er.query, combatant),
+            None => resolve_pending_text(&edit_query.get_untracked(), combatant),
         };
         let mut final_tokens = er.tokens.clone();
         if let Some(tok) = extra {
@@ -451,12 +476,14 @@ pub fn CombatLogPanel(
             heal,
             er.consumes_action,
             er.consumes_nca,
+            er.is_anticipation,
             er.consumes_int_tool,
             er.use_extra_ch,
             prior_extra,
         );
         on_update_entry.run((er.entry_id, payload));
         edit_row.set(None);
+        edit_query.set(String::new());
     };
 
     let toggle_row_nca = move |entry: CombatLogEntry| {
@@ -473,8 +500,34 @@ pub fn CombatLogPanel(
                 damage_taken: entry.damage_taken,
                 heal_amount: entry.heal_amount,
                 cooldown_spec: entry.cooldown_spec,
+                duration_spec: entry.duration_spec,
                 consumes_action: entry.consumes_action,
                 consumes_nca: !entry.consumes_nca,
+                is_anticipation: entry.is_anticipation,
+                consumes_int_tool: entry.consumes_int_tool,
+                is_flee_action: entry.is_flee_action,
+            },
+        ));
+    };
+
+    let toggle_row_anticipation = move |entry: CombatLogEntry| {
+        on_update_entry.run((
+            entry.id.clone(),
+            CombatLogEntryDraft {
+                round: Some(entry.round),
+                combatant_id: entry.combatant_id,
+                skill_key: entry.skill_key,
+                skill_name: entry.skill_name,
+                tokens: entry.tokens,
+                ch_cost: entry.ch_cost,
+                extra_ch_cost: entry.extra_ch_cost,
+                damage_taken: entry.damage_taken,
+                heal_amount: entry.heal_amount,
+                cooldown_spec: entry.cooldown_spec,
+                duration_spec: entry.duration_spec,
+                consumes_action: entry.consumes_action,
+                consumes_nca: entry.consumes_nca,
+                is_anticipation: !entry.is_anticipation,
                 consumes_int_tool: entry.consumes_int_tool,
                 is_flee_action: entry.is_flee_action,
             },
@@ -627,9 +680,9 @@ pub fn CombatLogPanel(
                                 combatant=dc_sig
                                 catalog_index=catalog.index.into()
                                 tokens=Signal::derive(move || draft.get().tokens)
-                                query=Signal::derive(move || draft.get().query)
+                                query=draft_query.into()
                                 on_query_change=Callback::new(move |next: String| {
-                                    draft.update(|st| st.query = next);
+                                    draft_query.set(next);
                                 })
                                 on_add_token=Callback::new(move |(tok, defs): (CombatLogToken, Option<InferredSkillDefaults>)| {
                                     draft.update(|st| {
@@ -659,6 +712,15 @@ pub fn CombatLogPanel(
                                         }
                                     });
                                 })
+                                on_change_token_duration=Callback::new(move |(tid, spec): (String, DurationSpec)| {
+                                    draft.update(|st| {
+                                        for tok in &mut st.tokens {
+                                            if tok.id == tid {
+                                                tok.duration_spec = spec;
+                                            }
+                                        }
+                                    });
+                                })
                                 on_submit_immediate=Callback::new(move |pending: Option<CombatLogToken>| {
                                     submit_draft(Some(pending));
                                 })
@@ -682,9 +744,15 @@ pub fn CombatLogPanel(
                                     sum.consumes_action
                                 });
                                 let consumes_nca = d.consumes_nca_override.unwrap_or(sum.consumes_nca);
+                                let is_anticipation = d
+                                    .is_anticipation_override
+                                    .unwrap_or(sum.is_anticipation)
+                                    && consumes_action;
                                 let consumes_int = d.consumes_int_tool_override.unwrap_or(sum.consumes_int_tool);
                                 let use_extra = d.use_extra_ch.unwrap_or(dc.extra_ch_remaining > 0);
-                                let action_mode = if consumes_action {
+                                let action_mode = if consumes_action && is_anticipation {
+                                    "anticipation"
+                                } else if consumes_action {
                                     "action"
                                 } else if consumes_nca {
                                     "nca"
@@ -726,7 +794,7 @@ pub fn CombatLogPanel(
                                 if consumes_int {
                                     summary_parts.push(t(loc, "combat_log_int_tag"));
                                 }
-                                let can_submit = !d.tokens.is_empty() || !d.query.trim().is_empty();
+                                let tokens_empty = d.tokens.is_empty();
 
                                 view! {
                                     <div class="flex flex-col gap-2.5">
@@ -767,9 +835,28 @@ pub fn CombatLogPanel(
                                                         on:click=move |_| draft.update(|st| {
                                                             st.consumes_action_override = Some(true);
                                                             st.consumes_nca_override = Some(false);
+                                                            st.is_anticipation_override = Some(false);
                                                         })
                                                     >
                                                         {t(loc, "combat_mode_action")}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class=if action_mode == "anticipation" {
+                                                            "cursor-pointer bg-amber-500 px-2 py-1 font-bold text-bg"
+                                                        } else {
+                                                            "cursor-pointer px-2 py-1 text-muted hover:text-ink"
+                                                        }
+                                                        title=t(loc, "combat_mode_anticipation_hint")
+                                                        aria-pressed=(action_mode == "anticipation").to_string()
+                                                        data-testid="combat-form-mode-anticipation"
+                                                        on:click=move |_| draft.update(|st| {
+                                                            st.consumes_action_override = Some(true);
+                                                            st.consumes_nca_override = Some(false);
+                                                            st.is_anticipation_override = Some(true);
+                                                        })
+                                                    >
+                                                        {t(loc, "combat_mode_anticipation")}
                                                     </button>
                                                     <button
                                                         type="button"
@@ -783,6 +870,7 @@ pub fn CombatLogPanel(
                                                         on:click=move |_| draft.update(|st| {
                                                             st.consumes_action_override = Some(false);
                                                             st.consumes_nca_override = Some(true);
+                                                            st.is_anticipation_override = Some(false);
                                                         })
                                                     >
                                                         {t(loc, "combat_mode_nca")}
@@ -799,6 +887,7 @@ pub fn CombatLogPanel(
                                                         on:click=move |_| draft.update(|st| {
                                                             st.consumes_action_override = Some(false);
                                                             st.consumes_nca_override = Some(false);
+                                                            st.is_anticipation_override = Some(false);
                                                         })
                                                     >
                                                         {t(loc, "combat_mode_free")}
@@ -829,7 +918,7 @@ pub fn CombatLogPanel(
                                                     type="button"
                                                     class="cursor-pointer rounded-lg border border-accent bg-accent px-3 py-1 text-xs font-bold text-bg transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
                                                     data-testid="combat-form-submit"
-                                                    disabled=!can_submit
+                                                    disabled=move || tokens_empty && draft_query.get().trim().is_empty()
                                                     on:click=move |_| submit_draft(None)
                                                 >
                                                     {t(loc, "combat_form_submit_add")}
@@ -919,6 +1008,24 @@ pub fn CombatLogPanel(
                                                             }
                                                         />
                                                         <span>{t(loc, "combat_form_nca_counted_toggle")}</span>
+                                                    </label>
+                                                    <label class="inline-flex cursor-pointer items-center gap-1.5">
+                                                        <input
+                                                            type="checkbox"
+                                                            data-testid="combat-form-anticipation"
+                                                            prop:checked=is_anticipation
+                                                            on:change=move |ev| {
+                                                                let checked = event_target_checked(&ev);
+                                                                draft.update(|st| {
+                                                                    st.is_anticipation_override = Some(checked);
+                                                                    if checked {
+                                                                        st.consumes_action_override = Some(true);
+                                                                        st.consumes_nca_override = Some(false);
+                                                                    }
+                                                                });
+                                                            }
+                                                        />
+                                                        <span>{t(loc, "combat_form_anticipation_toggle")}</span>
                                                     </label>
                                                     <label class="inline-flex cursor-pointer items-center gap-1.5">
                                                         <input
@@ -1091,7 +1198,7 @@ pub fn CombatLogPanel(
                                                             let entry_round = entry.round;
                                                             let ec_for_sig = ec.clone();
                                                             let ec_sig = Signal::derive(move || ec_for_sig.clone());
-                                                            let can_save_edit = !er.tokens.is_empty() || !er.query.trim().is_empty();
+                                                            let edit_tokens_empty = er.tokens.is_empty();
 
                                                             return view! {
                                                                 <li
@@ -1181,10 +1288,10 @@ pub fn CombatLogPanel(
                                                                             combatant=ec_sig
                                                                             catalog_index=catalog.index.into()
                                                                             tokens=Signal::derive(move || edit_row.get().map(|s| s.tokens).unwrap_or_default())
-                                                                            query=Signal::derive(move || edit_row.get().map(|s| s.query).unwrap_or_default())
+                                                                            query=edit_query.into()
                                                                             input_test_id=skill_tid
                                                                             on_query_change=Callback::new(move |next: String| {
-                                                                                edit_row.update(|opt| if let Some(st) = opt { st.query = next; });
+                                                                                edit_query.set(next);
                                                                             })
                                                                             on_add_token=Callback::new(move |(tok, _): (CombatLogToken, Option<InferredSkillDefaults>)| {
                                                                                 edit_row.update(|opt| {
@@ -1193,6 +1300,7 @@ pub fn CombatLogPanel(
                                                                                         st.ch_input = (cur_ch + tok.ch_cost).to_string();
                                                                                         st.consumes_action = st.consumes_action || tok.consumes_action;
                                                                                         st.consumes_nca = st.consumes_nca || tok.consumes_nca;
+                                                                                        st.is_anticipation = (st.is_anticipation || tok.is_anticipation) && st.consumes_action;
                                                                                         st.consumes_int_tool = st.consumes_int_tool || tok.consumes_int_tool;
                                                                                         st.tokens.push(tok);
                                                                                     }
@@ -1214,6 +1322,17 @@ pub fn CombatLogPanel(
                                                                                         for t in &mut st.tokens {
                                                                                             if t.id == tid {
                                                                                                 t.cooldown_spec = cooldown_preset(key);
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                });
+                                                                            })
+                                                                            on_change_token_duration=Callback::new(move |(tid, spec): (String, DurationSpec)| {
+                                                                                edit_row.update(|opt| {
+                                                                                    if let Some(st) = opt {
+                                                                                        for t in &mut st.tokens {
+                                                                                            if t.id == tid {
+                                                                                                t.duration_spec = spec;
                                                                                             }
                                                                                         }
                                                                                     }
@@ -1299,6 +1418,25 @@ pub fn CombatLogPanel(
                                                                             <label class="inline-flex cursor-pointer items-center gap-1.5">
                                                                                 <input
                                                                                     type="checkbox"
+                                                                                    prop:checked=er.is_anticipation
+                                                                                    on:change=move |ev| {
+                                                                                        let checked = event_target_checked(&ev);
+                                                                                        edit_row.update(|opt| {
+                                                                                            if let Some(st) = opt {
+                                                                                                st.is_anticipation = checked;
+                                                                                                if checked {
+                                                                                                    st.consumes_action = true;
+                                                                                                    st.consumes_nca = false;
+                                                                                                }
+                                                                                            }
+                                                                                        });
+                                                                                    }
+                                                                                />
+                                                                                <span>{t(loc, "combat_form_anticipation_toggle")}</span>
+                                                                            </label>
+                                                                            <label class="inline-flex cursor-pointer items-center gap-1.5">
+                                                                                <input
+                                                                                    type="checkbox"
                                                                                     prop:checked=er.consumes_int_tool
                                                                                     on:change=move |ev| {
                                                                                         let checked = event_target_checked(&ev);
@@ -1337,7 +1475,7 @@ pub fn CombatLogPanel(
                                                                                 type="button"
                                                                                 class="cursor-pointer rounded-lg border border-accent bg-accent px-3 py-1 text-xs font-bold text-bg disabled:opacity-40"
                                                                                 data-testid=save_tid
-                                                                                disabled=!can_save_edit
+                                                                                disabled=move || edit_tokens_empty && edit_query.get().trim().is_empty()
                                                                                 on:click=move |_| submit_edit_row(None)
                                                                             >
                                                                                 {t(loc, "combat_form_submit_edit")}
@@ -1373,6 +1511,7 @@ pub fn CombatLogPanel(
 
                                                     let drag_tid = format!("combat-log-drag-{eid}");
                                                     let nca_tid = format!("combat-log-nca-toggle-{eid}");
+                                                    let ant_tid = format!("combat-log-anticipation-toggle-{eid}");
                                                     let edit_tid = format!("combat-log-edit-{eid}");
                                                     let del_tid = format!("combat-log-delete-{eid}");
 
@@ -1385,12 +1524,15 @@ pub fn CombatLogPanel(
                                                     let entry_dmg = entry.clone();
                                                     let entry_heal = entry.clone();
                                                     let entry_nca = entry.clone();
+                                                    let entry_ant = entry.clone();
                                                     let entry_edit = entry.clone();
                                                     let eid_del = eid.clone();
 
                                                     let has_tokens = entry.tokens.as_ref().is_some_and(|t| !t.is_empty());
                                                     let fallback_cd = (!has_tokens && entry.cooldown_spec.kind != CooldownKind::None)
                                                         .then(|| format_cooldown_spec_short(entry.cooldown_spec));
+                                                    let fallback_dur = (!has_tokens && entry.duration_spec.kind != DurationKind::None)
+                                                        .then(|| format_duration_spec_short(entry.duration_spec, loc));
 
                                                     view! {
                                                         <li
@@ -1502,6 +1644,11 @@ pub fn CombatLogPanel(
                                                                                     {(t_idx > 0).then(|| view! { <span class="text-muted" aria-hidden="true">"+"</span> })}
                                                                                     <span class=token_chip_classes(tok.kind) data-testid=tok_tid>
                                                                                         <span>{tok.label.clone()}</span>
+                                                                                        {(tok.duration_spec.kind != DurationKind::None).then(|| view! {
+                                                                                            <span class="rounded bg-amber-500/25 px-1 text-[10px] font-bold text-amber-200">
+                                                                                                {format_duration_spec_short(tok.duration_spec, loc)}
+                                                                                            </span>
+                                                                                        })}
                                                                                         {(tok.cooldown_spec.kind != CooldownKind::None).then(|| view! {
                                                                                             <span class="rounded bg-panel/80 px-1 text-[10px] font-bold text-accent">
                                                                                                 {format_cooldown_spec_short(tok.cooldown_spec)}
@@ -1545,10 +1692,29 @@ pub fn CombatLogPanel(
                                                                         {format!("+{h} VIT")}
                                                                     </button>
                                                                 })}
+                                                                {fallback_dur.map(|dur_txt| view! {
+                                                                    <span class="rounded-md bg-amber-500/20 px-2 py-0.5 font-semibold text-amber-200">
+                                                                        {dur_txt}
+                                                                    </span>
+                                                                })}
                                                                 {fallback_cd.map(|cd_txt| view! {
                                                                     <span class="rounded-md bg-accent-soft px-2 py-0.5 font-semibold text-accent">
                                                                         {cd_txt}
                                                                     </span>
+                                                                })}
+                                                                {entry.is_anticipation.then(|| {
+                                                                    let e_ant = entry_ant.clone();
+                                                                    view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="cursor-pointer rounded-md bg-amber-500/20 px-2 py-0.5 font-semibold text-amber-200 hover:bg-amber-500/30"
+                                                                            title=t(loc, "combat_log_anticipation_toggle_hint")
+                                                                            data-testid=ant_tid
+                                                                            on:click=move |_| toggle_row_anticipation(e_ant.clone())
+                                                                        >
+                                                                            {t(loc, "combat_mode_anticipation")}
+                                                                        </button>
+                                                                    }
                                                                 })}
                                                                 {if entry.consumes_nca {
                                                                     let e_nca = entry_nca.clone();
