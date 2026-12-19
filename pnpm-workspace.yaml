@@ -1,8 +1,0 @@
-minimumReleaseAge: 4320
-blockExoticSubdeps: true
-
-# Pre-existing pinned Playwright packages matching locally cached chromium-1259
-minimumReleaseAgeExclude:
-  - '@playwright/test@1.66.0'
-  - 'playwright@1.66.0'
-  - 'playwright-core@1.66.0'

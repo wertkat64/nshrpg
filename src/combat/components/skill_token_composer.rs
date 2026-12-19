@@ -1,0 +1,422 @@
+use std::sync::Arc;
+use leptos::html;
+use leptos::prelude::*;
+
+use crate::catalog::requirements::normalize_search_text;
+use crate::catalog::types::CatalogIndex;
+use crate::combat::constants::{COOLDOWN_PRESET_KEYS, cooldown_preset};
+use crate::combat::engine::{
+    InferredSkillDefaults, SkillSuggestion, SkillSuggestionSource, format_cooldown_spec_short,
+    search_skill_suggestions, spec_to_preset_key,
+};
+use crate::combat::types::{
+    CombatLogToken, CombatTokenKind, CooldownKind, CooldownPresetKey, DerivedCombatantState,
+};
+use crate::i18n::{AppLocale, t, t_args, use_i18n};
+use crate::time_util::generate_id;
+
+pub fn create_ui_token_id() -> String {
+    generate_id("tok")
+}
+
+pub fn defaults_to_token(defaults: &InferredSkillDefaults) -> CombatLogToken {
+    CombatLogToken {
+        id: create_ui_token_id(),
+        skill_key: defaults.skill_key.clone(),
+        label: defaults.skill_name.clone(),
+        kind: defaults.token_kind,
+        ch_cost: defaults.ch_cost,
+        cooldown_spec: cooldown_preset(defaults.cooldown_preset_key),
+        ended_at_round: None,
+        consumes_action: defaults.consumes_action,
+        consumes_nca: defaults.consumes_nca,
+        consumes_int_tool: defaults.consumes_int_tool,
+        is_flee_action: defaults.is_flee_action,
+    }
+}
+
+pub fn create_custom_token(raw_text: &str) -> CombatLogToken {
+    let cleaned = raw_text
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '*' || c == '+')
+        .trim()
+        .to_string();
+    let skill_key = cleaned
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    CombatLogToken {
+        id: create_ui_token_id(),
+        skill_key,
+        label: cleaned,
+        kind: CombatTokenKind::Custom,
+        ch_cost: 0,
+        cooldown_spec: cooldown_preset(CooldownPresetKey::None),
+        ended_at_round: None,
+        consumes_action: true,
+        consumes_nca: false,
+        consumes_int_tool: false,
+        is_flee_action: false,
+    }
+}
+
+fn source_label(locale: AppLocale, source: SkillSuggestionSource) -> String {
+    match source {
+        SkillSuggestionSource::Sheet => t(locale, "combat_source_sheet"),
+        SkillSuggestionSource::Essential => t(locale, "combat_source_essential"),
+        SkillSuggestionSource::Tool => t(locale, "combat_source_tool"),
+        SkillSuggestionSource::Glossary => t(locale, "combat_source_glossary"),
+    }
+}
+
+fn preset_short_label(key: CooldownPresetKey) -> String {
+    if key == CooldownPresetKey::None {
+        "—".to_string()
+    } else {
+        format_cooldown_spec_short(cooldown_preset(key))
+    }
+}
+
+pub fn token_chip_classes(kind: CombatTokenKind) -> &'static str {
+    match kind {
+        CombatTokenKind::Skill => "relative inline-flex items-center gap-1 rounded-md border border-accent/50 bg-accent-soft px-2 py-0.5 text-xs font-medium text-ink",
+        CombatTokenKind::Passive => "relative inline-flex items-center gap-1 rounded-md border border-purple-400/50 bg-purple-500/20 px-2 py-0.5 text-xs font-medium text-purple-100",
+        CombatTokenKind::Tool => "relative inline-flex items-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/20 px-2 py-0.5 text-xs font-medium text-sky-100",
+        CombatTokenKind::Essential => "relative inline-flex items-center gap-1 rounded-md border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-100",
+        CombatTokenKind::Custom => "relative inline-flex items-center gap-1 rounded-md border border-edge bg-panel px-2 py-0.5 text-xs font-medium text-ink",
+    }
+}
+
+#[component]
+pub fn SkillTokenComposer(
+    combatant: Signal<DerivedCombatantState>,
+    catalog_index: Signal<Option<Arc<CatalogIndex>>>,
+    tokens: Signal<Vec<CombatLogToken>>,
+    query: Signal<String>,
+    #[prop(default = "combat-form-skill-input".to_string())] input_test_id: String,
+    on_query_change: Callback<String>,
+    on_add_token: Callback<(CombatLogToken, Option<InferredSkillDefaults>)>,
+    on_remove_token: Callback<String>,
+    on_change_token_cooldown: Callback<(String, CooldownPresetKey)>,
+    on_submit_immediate: Callback<Option<CombatLogToken>>,
+    #[prop(optional)] on_escape: Option<Callback<()>>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let is_focused = RwSignal::new(false);
+    let highlighted_idx = RwSignal::new(0usize);
+    let open_cd_token_id: RwSignal<Option<String>> = RwSignal::new(None);
+    let input_ref: NodeRef<html::Input> = NodeRef::new();
+
+    let suggestions = Memo::new(move |_| {
+        let q = query.get();
+        if !is_focused.get() && q.trim().is_empty() {
+            return Vec::new();
+        }
+        let c = combatant.get();
+        let idx = catalog_index.get();
+        search_skill_suggestions(&q, &c, idx.as_deref(), i18n.get(), 8)
+    });
+
+    let commit_suggestion = move |item: SkillSuggestion| {
+        let tok = defaults_to_token(&item.defaults);
+        on_add_token.run((tok, Some(item.defaults)));
+        on_query_change.run(String::new());
+        highlighted_idx.set(0);
+        open_cd_token_id.set(None);
+        if let Some(el) = input_ref.get() {
+            let _ = el.focus();
+        }
+    };
+
+    let handle_keydown = move |ev: web_sys::KeyboardEvent| {
+        let list = suggestions.get_untracked();
+        let safe_idx = if list.is_empty() {
+            0
+        } else {
+            highlighted_idx.get_untracked().min(list.len() - 1)
+        };
+
+        match ev.key().as_str() {
+            "ArrowDown" if !list.is_empty() => {
+                ev.prevent_default();
+                highlighted_idx.set((safe_idx + 1) % list.len());
+            }
+            "ArrowUp" if !list.is_empty() => {
+                ev.prevent_default();
+                highlighted_idx.set((safe_idx + list.len() - 1) % list.len());
+            }
+            "Tab" => {
+                let q = query.get_untracked();
+                if !q.trim().is_empty()
+                    && let Some(top) = list.get(safe_idx).cloned()
+                {
+                    ev.prevent_default();
+                    commit_suggestion(top);
+                }
+            }
+            "Enter" => {
+                ev.prevent_default();
+                let q = query.get_untracked();
+                let cleaned = q
+                    .trim_start_matches(|c: char| c.is_whitespace() || c == '*' || c == '+')
+                    .trim()
+                    .to_string();
+                let pending = if !cleaned.is_empty() {
+                    let norm = normalize_search_text(&cleaned);
+                    if let Some(exact) = list.iter().find(|s| normalize_search_text(&s.label) == norm) {
+                        Some(defaults_to_token(&exact.defaults))
+                    } else {
+                        Some(create_custom_token(&cleaned))
+                    }
+                } else {
+                    None
+                };
+                on_submit_immediate.run(pending);
+                highlighted_idx.set(0);
+                open_cd_token_id.set(None);
+            }
+            "Backspace" if query.get_untracked().is_empty() => {
+                let cur_tokens = tokens.get_untracked();
+                if let Some(last) = cur_tokens.last() {
+                    ev.prevent_default();
+                    let last_id = last.id.clone();
+                    on_remove_token.run(last_id.clone());
+                    if open_cd_token_id.get_untracked().as_deref() == Some(last_id.as_str()) {
+                        open_cd_token_id.set(None);
+                    }
+                }
+            }
+            "Escape" => {
+                if open_cd_token_id.get_untracked().is_some() {
+                    ev.prevent_default();
+                    open_cd_token_id.set(None);
+                    return;
+                }
+                if is_focused.get_untracked() && !query.get_untracked().is_empty() {
+                    ev.prevent_default();
+                    on_query_change.run(String::new());
+                    return;
+                }
+                is_focused.set(false);
+                if let Some(cb) = on_escape {
+                    cb.run(());
+                }
+            }
+            _ => {}
+        }
+    };
+
+    view! {
+        <div class="relative">
+            {move || {
+                let list = suggestions.get();
+                if !is_focused.get() || list.is_empty() {
+                    return None;
+                }
+                let loc = i18n.get();
+                let safe_idx = highlighted_idx.get().min(list.len().saturating_sub(1));
+                Some(view! {
+                    <div
+                        class="absolute bottom-full left-0 right-0 z-30 mb-1.5 flex max-h-64 flex-col overflow-y-auto rounded-xl border border-edge bg-panel shadow-2xl"
+                        data-testid="combat-form-suggestions"
+                        role="listbox"
+                    >
+                        {list
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, item)| {
+                                let is_hl = idx == safe_idx;
+                                let item_tid = format!("combat-form-pick-{}", item.key);
+                                let item_clone = item.clone();
+                                view! {
+                                    <button
+                                        type="button"
+                                        role="option"
+                                        aria-selected=is_hl.to_string()
+                                        class=if is_hl {
+                                            "flex w-full cursor-pointer items-center justify-between gap-2 bg-accent-soft px-3 py-2 text-left text-xs text-ink"
+                                        } else {
+                                            "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs text-ink hover:bg-panel-soft"
+                                        }
+                                        data-testid=item_tid
+                                        on:mousedown=move |ev| {
+                                            ev.prevent_default();
+                                            commit_suggestion(item_clone.clone());
+                                        }
+                                    >
+                                        <span class="truncate font-semibold">{item.label}</span>
+                                        <span class="flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
+                                            <span class="rounded bg-panel-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                                                {source_label(loc, item.source)}
+                                            </span>
+                                            <span>{item.sublabel}</span>
+                                            {is_hl.then(|| view! {
+                                                <kbd class="rounded border border-edge bg-panel px-1 py-0.5 font-mono text-[10px] text-ink">
+                                                    "Tab"
+                                                </kbd>
+                                            })}
+                                        </span>
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                })
+            }}
+
+            <div
+                class=move || {
+                    if is_focused.get() {
+                        "flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-lg border border-accent bg-panel-soft px-2.5 py-1.5 ring-1 ring-accent/30"
+                    } else {
+                        "flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-lg border border-edge bg-panel-soft px-2.5 py-1.5"
+                    }
+                }
+                on:click=move |_| {
+                    if let Some(el) = input_ref.get() {
+                        let _ = el.focus();
+                    }
+                }
+            >
+                {move || {
+                    let loc = i18n.get();
+                    let open_cd = open_cd_token_id.get();
+                    tokens
+                        .get()
+                        .into_iter()
+                        .map(|tok| {
+                            let preset_key = spec_to_preset_key(tok.cooldown_spec);
+                            let has_cd = tok.cooldown_spec.kind != CooldownKind::None;
+                            let is_cd_open = open_cd.as_deref() == Some(tok.id.as_str());
+                            let chip_tid = format!("combat-form-token-{}", tok.id);
+                            let q1xc_tid = format!("combat-form-token-1xc-{}", tok.id);
+                            let cd_tid = format!("combat-form-token-cd-{}", tok.id);
+                            let rem_tid = format!("combat-form-token-remove-{}", tok.id);
+
+                            let tid_1xc = tok.id.clone();
+                            let tid_cd = tok.id.clone();
+                            let tid_rem = tok.id.clone();
+                            let tid_pop = tok.id.clone();
+
+                            view! {
+                                <span
+                                    class=token_chip_classes(tok.kind)
+                                    data-testid=chip_tid
+                                    on:click=move |ev| ev.stop_propagation()
+                                >
+                                    <span>{tok.label.clone()}</span>
+
+                                    {(!has_cd && tok.kind == CombatTokenKind::Passive).then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="cursor-pointer rounded bg-panel/80 px-1 text-[10px] font-bold text-accent hover:bg-accent hover:text-bg"
+                                            title=t(loc, "combat_cd_preset_1xc")
+                                            data-testid=q1xc_tid
+                                            on:click=move |_| on_change_token_cooldown.run((tid_1xc.clone(), CooldownPresetKey::OncePerCombat))
+                                        >
+                                            "1xC"
+                                        </button>
+                                    })}
+
+                                    <button
+                                        type="button"
+                                        class=if has_cd {
+                                            "cursor-pointer rounded bg-accent px-1 text-[10px] font-bold text-bg"
+                                        } else {
+                                            "cursor-pointer rounded bg-panel/70 px-1 text-[10px] text-muted hover:text-ink"
+                                        }
+                                        title=t(loc, "combat_token_cd_aria")
+                                        aria-expanded=is_cd_open.to_string()
+                                        data-testid=cd_tid
+                                        on:click=move |_| {
+                                            open_cd_token_id.update(|cur| {
+                                                if cur.as_deref() == Some(tid_cd.as_str()) {
+                                                    *cur = None;
+                                                } else {
+                                                    *cur = Some(tid_cd.clone());
+                                                }
+                                            });
+                                        }
+                                    >
+                                        {if has_cd {
+                                            format_cooldown_spec_short(tok.cooldown_spec)
+                                        } else {
+                                            "CD".to_string()
+                                        }}
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        class="cursor-pointer px-0.5 text-sm leading-none text-muted hover:text-err"
+                                        aria-label=t_args(loc, "combat_token_remove_aria", &[("name", tok.label.clone())])
+                                        data-testid=rem_tid
+                                        on:click=move |_| {
+                                            on_remove_token.run(tid_rem.clone());
+                                            if open_cd_token_id.get_untracked().as_deref() == Some(tid_rem.as_str()) {
+                                                open_cd_token_id.set(None);
+                                            }
+                                        }
+                                    >
+                                        "×"
+                                    </button>
+
+                                    {is_cd_open.then(|| view! {
+                                        <div
+                                            class="absolute left-0 top-full z-40 mt-1 flex flex-wrap gap-1 rounded-lg border border-edge bg-panel p-1.5 shadow-xl min-w-[200px]"
+                                            role="menu"
+                                        >
+                                            {COOLDOWN_PRESET_KEYS.into_iter().map(|key| {
+                                                let tid_opt = tid_pop.clone();
+                                                let active = preset_key == key;
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class=if active {
+                                                            "cursor-pointer rounded bg-accent px-2 py-0.5 text-[11px] font-bold text-bg"
+                                                        } else {
+                                                            "cursor-pointer rounded border border-edge bg-panel-soft px-2 py-0.5 text-[11px] text-ink hover:border-accent"
+                                                        }
+                                                        on:click=move |_| {
+                                                            on_change_token_cooldown.run((tid_opt.clone(), key));
+                                                            open_cd_token_id.set(None);
+                                                        }
+                                                    >
+                                                        {preset_short_label(key)}
+                                                    </button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    })}
+                                </span>
+                            }
+                        })
+                        .collect_view()
+                }}
+
+                <input
+                    node_ref=input_ref
+                    type="text"
+                    class="min-w-[140px] flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-muted/60"
+                    data-testid=input_test_id
+                    placeholder=move || {
+                        let loc = i18n.get();
+                        if tokens.get().is_empty() {
+                            t(loc, "combat_composer_placeholder")
+                        } else {
+                            t(loc, "combat_composer_add_more_placeholder")
+                        }
+                    }
+                    prop:value=move || query.get()
+                    on:focus=move |_| is_focused.set(true)
+                    on:blur=move |_| is_focused.set(false)
+                    on:input=move |ev| {
+                        is_focused.set(true);
+                        on_query_change.run(event_target_value(&ev));
+                        highlighted_idx.set(0);
+                    }
+                    on:keydown=handle_keydown
+                />
+            </div>
+        </div>
+    }
+}

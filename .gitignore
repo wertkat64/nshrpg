@@ -1,10 +1,5 @@
-node_modules/
+target/
 dist/
-src/paraglide/
-project.inlang/cache/
-test-results/
-playwright-report/
-blob-report/
 .env*
 !.env.example
 .wertsito/

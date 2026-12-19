@@ -22,22 +22,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Setup Rust toolchain (stable + wasm32)
+        uses: dtolnay/rust-toolchain@stable
         with:
-          version: '12.29.0'
+          targets: wasm32-unknown-unknown
+          components: clippy
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'pnpm'
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install Trunk and Tailwind CSS standalone CLI
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSL https://github.com/trunk-rs/trunk/releases/latest/download/trunk-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$HOME/.local/bin"
+          curl -sSL https://github.com/tailwindlabs/tailwindcss/releases/latest/download/tailwindcss-linux-x64 -o "$HOME/.local/bin/tailwindcss"
+          chmod +x "$HOME/.local/bin/trunk" "$HOME/.local/bin/tailwindcss"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Build site
-        run: pnpm run build
+      - name: Run Rust lints and tests
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build site with Trunk
+        run: trunk build --release --public-url ./
+
+      - name: Run native Rust Chromium E2E tests
+        run: cargo test --test e2e_tests -- --ignored --test-threads=1
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
