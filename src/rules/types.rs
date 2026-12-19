@@ -410,6 +410,10 @@ pub struct CharacterProfile {
     pub village: String,
     pub ninja_rank: String,
     pub specialty: String,
+    #[serde(default)]
+    pub vit_bonus: i32,
+    #[serde(default)]
+    pub ch_bonus: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

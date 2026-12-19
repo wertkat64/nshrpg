@@ -28,6 +28,8 @@ pub fn rank_badge_classes(code: RankCode) -> &'static str {
 #[component]
 pub fn StatsCalculator(
     stats: Signal<StatsMap>,
+    #[prop(default = Signal::derive(|| 0))] vit_bonus: Signal<i32>,
+    #[prop(default = Signal::derive(|| 0))] ch_bonus: Signal<i32>,
     on_change: Callback<StatsMap>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -93,7 +95,11 @@ pub fn StatsCalculator(
 
             <RankSummary result=result.into() on_reset=handle_reset />
             <ValidationPanel result=result.into() />
-            <DerivedPanel derived=Signal::derive(move || result.get().derived) />
+            <DerivedPanel
+                derived=Signal::derive(move || result.get().derived)
+                vit_bonus=vit_bonus
+                ch_bonus=ch_bonus
+            />
             <SpecialEffectsPanel effects=Signal::derive(move || result.get().special_effects) />
         </div>
     }
@@ -406,7 +412,11 @@ fn ValidationPanel(result: Signal<CalculationResult>) -> impl IntoView {
 }
 
 #[component]
-fn DerivedPanel(derived: Signal<DerivedAttributes>) -> impl IntoView {
+fn DerivedPanel(
+    derived: Signal<DerivedAttributes>,
+    vit_bonus: Signal<i32>,
+    ch_bonus: Signal<i32>,
+) -> impl IntoView {
     let i18n = use_i18n();
 
     view! {
@@ -423,10 +433,26 @@ fn DerivedPanel(derived: Signal<DerivedAttributes>) -> impl IntoView {
             <dl class="grid grid-cols-[repeat(auto-fit,minmax(135px,1fr))] gap-2.5">
                 {move || {
                     let d = derived.get();
+                    let vb = vit_bonus.get();
+                    let cb = ch_bonus.get();
+                    let total_vit = (d.vit + vb).max(1);
+                    let total_ch = (d.ch + cb).max(0);
                     let loc = i18n.get();
+                    let vit_hint = if vb != 0 {
+                        let sign = if vb > 0 { "+" } else { "" };
+                        format!("{} ({sign}{vb})", t(loc, "derived_vit_hint"))
+                    } else {
+                        t(loc, "derived_vit_hint")
+                    };
+                    let ch_hint = if cb != 0 {
+                        let sign = if cb > 0 { "+" } else { "" };
+                        format!("{} ({sign}{cb})", t(loc, "derived_ch_hint"))
+                    } else {
+                        t(loc, "derived_ch_hint")
+                    };
                     let cards = [
-                        ("derived-vit", t(loc, "derived_vit_title"), t(loc, "derived_vit_hint"), d.vit.to_string()),
-                        ("derived-ch", t(loc, "derived_ch_title"), t(loc, "derived_ch_hint"), d.ch.to_string()),
+                        ("derived-vit", t(loc, "derived_vit_title"), vit_hint, total_vit.to_string()),
+                        ("derived-ch", t(loc, "derived_ch_title"), ch_hint, total_ch.to_string()),
                         ("derived-speed", t(loc, "derived_speed_title"), t(loc, "derived_speed_hint"), d.speed.to_string()),
                         ("derived-res", t(loc, "derived_res_title"), t(loc, "derived_res_hint"), format!("{}%", d.res_percent)),
                         ("derived-ref", t(loc, "derived_ref_title"), t(loc, "derived_ref_hint"), d.ref_val.to_string()),

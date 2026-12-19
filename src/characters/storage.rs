@@ -113,6 +113,19 @@ fn migrate_ninja_rank(raw: &str) -> String {
     }
 }
 
+const MIN_DERIVED_BONUS: i32 = -5_000;
+const MAX_DERIVED_BONUS: i32 = 50_000;
+
+fn clamp_derived_bonus(val: i32) -> i32 {
+    val.clamp(MIN_DERIVED_BONUS, MAX_DERIVED_BONUS)
+}
+
+fn sanitize_bonus_value(val: Option<&Value>) -> i32 {
+    val.and_then(|v| v.as_i64())
+        .map(|n| clamp_derived_bonus(n.clamp(MIN_DERIVED_BONUS as i64, MAX_DERIVED_BONUS as i64) as i32))
+        .unwrap_or(0)
+}
+
 fn sanitize_profile_value(raw: Option<&Value>) -> CharacterProfile {
     let obj = raw.and_then(|v| v.as_object());
     let raw_rank = sanitize_string(obj.and_then(|o| o.get("ninjaRank")), MAX_TEXT_FIELD_LENGTH);
@@ -121,6 +134,8 @@ fn sanitize_profile_value(raw: Option<&Value>) -> CharacterProfile {
         village: sanitize_string(obj.and_then(|o| o.get("village")), MAX_TEXT_FIELD_LENGTH),
         ninja_rank: migrate_ninja_rank(&raw_rank),
         specialty: sanitize_string(obj.and_then(|o| o.get("specialty")), MAX_TEXT_FIELD_LENGTH),
+        vit_bonus: sanitize_bonus_value(obj.and_then(|o| o.get("vitBonus"))),
+        ch_bonus: sanitize_bonus_value(obj.and_then(|o| o.get("chBonus"))),
     }
 }
 
@@ -131,6 +146,8 @@ fn sanitize_profile(profile: &CharacterProfile) -> CharacterProfile {
         village: truncate_chars(profile.village.trim(), MAX_TEXT_FIELD_LENGTH),
         ninja_rank: migrate_ninja_rank(&raw_rank),
         specialty: truncate_chars(profile.specialty.trim(), MAX_TEXT_FIELD_LENGTH),
+        vit_bonus: clamp_derived_bonus(profile.vit_bonus),
+        ch_bonus: clamp_derived_bonus(profile.ch_bonus),
     }
 }
 

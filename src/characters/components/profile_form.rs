@@ -140,6 +140,46 @@ pub fn ProfileForm(
                         }
                     />
                 </div>
+
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-medium text-muted" for="character-profile-vit-bonus">
+                        {move || t(i18n.get(), "profile_vit_bonus_label")}
+                    </label>
+                    <input
+                        id="character-profile-vit-bonus"
+                        type="number"
+                        step="25"
+                        class="w-full rounded-lg border border-edge bg-panel-soft px-3 py-2 text-sm tabular-nums text-ink placeholder:text-muted/60"
+                        data-testid="profile-vit-bonus"
+                        prop:value=move || profile.get().vit_bonus.to_string()
+                        placeholder=move || t(i18n.get(), "profile_bonus_placeholder")
+                        on:input=move |ev| {
+                            let mut next = profile.get_untracked();
+                            next.vit_bonus = event_target_value(&ev).trim().parse::<i32>().unwrap_or(0);
+                            on_change.run(next);
+                        }
+                    />
+                </div>
+
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-medium text-muted" for="character-profile-ch-bonus">
+                        {move || t(i18n.get(), "profile_ch_bonus_label")}
+                    </label>
+                    <input
+                        id="character-profile-ch-bonus"
+                        type="number"
+                        step="25"
+                        class="w-full rounded-lg border border-edge bg-panel-soft px-3 py-2 text-sm tabular-nums text-ink placeholder:text-muted/60"
+                        data-testid="profile-ch-bonus"
+                        prop:value=move || profile.get().ch_bonus.to_string()
+                        placeholder=move || t(i18n.get(), "profile_bonus_placeholder")
+                        on:input=move |ev| {
+                            let mut next = profile.get_untracked();
+                            next.ch_bonus = event_target_value(&ev).trim().parse::<i32>().unwrap_or(0);
+                            on_change.run(next);
+                        }
+                    />
+                </div>
             </div>
         </section>
     }

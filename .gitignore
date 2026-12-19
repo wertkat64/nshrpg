@@ -7,5 +7,6 @@ dist/
 .DS_Store
 imports/raw/
 imports/*.md
+imports/*.json
 imports/*.log
 imports/tmp/

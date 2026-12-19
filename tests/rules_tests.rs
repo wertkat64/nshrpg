@@ -189,6 +189,7 @@ fn markdown_roundtrip_es_and_en_and_shino_fixture() {
             village: "Konohagakure".to_string(),
             ninja_rank: "Jounin".to_string(),
             specialty: "Ninjutsu".to_string(),
+            ..CharacterProfile::default()
         },
         stats: stats_with(&[
             (StatKey::NIN, 4.5),

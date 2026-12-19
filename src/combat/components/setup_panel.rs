@@ -52,8 +52,8 @@ pub fn CombatSetupPanel(
                 s.rank_code = calc.rank.code.as_str().to_string();
                 s.stats = Some(ch.stats);
                 s.sheet_techniques = ch.techniques;
-                s.max_vit = calc.derived.vit;
-                s.max_ch = calc.derived.ch;
+                s.max_vit = (calc.derived.vit + ch.profile.vit_bonus).max(1);
+                s.max_ch = (calc.derived.ch + ch.profile.ch_bonus).max(0);
                 s.base_vel = calc.derived.speed;
                 s.int_tool_uses_max = calc.special_effects.supplementary_items;
             }),
