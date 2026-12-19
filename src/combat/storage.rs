@@ -5,12 +5,12 @@ use crate::combat::constants::{
     COMBAT_STORAGE_KEY, COMBAT_STORAGE_SCHEMA_VERSION, CombatStorageErrorCode,
     LEGACY_COMBAT_STORAGE_KEY, MAX_COMBAT_INT_USES, MAX_COMBAT_LOG_ENTRIES, MAX_COMBAT_ROUND,
     MAX_COMBAT_STAT_VALUE, MAX_COMBAT_TEXT_LENGTH, MAX_COMBAT_VEL_VALUE, MAX_COMBATANTS_PER_TEAM,
-    MAX_TOKENS_PER_ENTRY,
+    MAX_EFFECT_DURATION_VALUE, MAX_TOKENS_PER_ENTRY,
 };
 use crate::combat::types::{
     CombatLogEntry, CombatLogToken, CombatSessionState, CombatSetupDraft, CombatSetupSlot,
-    CombatTokenKind, CombatantRosterEntry, CooldownKind, CooldownSpec, StoredCombatEnvelope,
-    TeamId,
+    CombatTokenKind, CombatantRosterEntry, CooldownKind, CooldownSpec, DurationKind, DurationSpec,
+    StoredCombatEnvelope, TeamId,
 };
 use crate::rules::{CharacterTechnique, StatsMap};
 use crate::storage_util::{BrowserStorage, StorageLike};
@@ -198,6 +198,24 @@ fn sanitize_setup_draft(raw: Option<&Value>) -> CombatSetupDraft {
     }
 }
 
+fn sanitize_duration_spec_json(raw: Option<&Value>) -> DurationSpec {
+    let Some(obj) = raw.and_then(|v| v.as_object()) else {
+        return DurationSpec::default();
+    };
+    let kind = match obj.get("kind").and_then(|v| v.as_str()) {
+        Some("ACTIONS") => DurationKind::Actions,
+        Some("ROUNDS_PT") => DurationKind::RoundsPt,
+        _ => DurationKind::None,
+    };
+    match kind {
+        DurationKind::None => DurationSpec::default(),
+        DurationKind::Actions | DurationKind::RoundsPt => DurationSpec {
+            kind,
+            value: clamp_int(obj.get("value"), 1, MAX_EFFECT_DURATION_VALUE, 1),
+        },
+    }
+}
+
 fn sanitize_cooldown_spec(raw: Option<&Value>) -> CooldownSpec {
     let Some(obj) = raw.and_then(|v| v.as_object()) else {
         return CooldownSpec::default();
@@ -275,7 +293,10 @@ fn sanitize_log_token(raw: &Value, idx: usize, max_round: i32) -> Option<CombatL
     };
     let kind = parse_token_kind(obj.get("kind"));
     let cooldown_spec = sanitize_cooldown_spec(obj.get("cooldownSpec"));
-    let ended_at_round = if cooldown_spec.kind == CooldownKind::PostEffectRounds {
+    let duration_spec = sanitize_duration_spec_json(obj.get("durationSpec"));
+    let can_end_manually = cooldown_spec.kind == CooldownKind::PostEffectRounds
+        || duration_spec.kind != DurationKind::None;
+    let ended_at_round = if can_end_manually {
         obj.get("endedAtRound")
             .and_then(|v| v.as_f64())
             .filter(|n| n.is_finite())
@@ -290,6 +311,9 @@ fn sanitize_log_token(raw: &Value, idx: usize, max_round: i32) -> Option<CombatL
         id = fallback_id;
     }
 
+    let consumes_action = clamp_bool(obj.get("consumesAction"), true);
+    let is_anticipation = clamp_bool(obj.get("isAnticipation"), false) && consumes_action;
+
     Some(CombatLogToken {
         id,
         skill_key,
@@ -297,9 +321,11 @@ fn sanitize_log_token(raw: &Value, idx: usize, max_round: i32) -> Option<CombatL
         kind,
         ch_cost: clamp_int(obj.get("chCost"), 0, MAX_COMBAT_STAT_VALUE * 10, 0),
         cooldown_spec,
+        duration_spec,
         ended_at_round,
-        consumes_action: clamp_bool(obj.get("consumesAction"), true),
+        consumes_action,
         consumes_nca: clamp_bool(obj.get("consumesNca"), false),
+        is_anticipation,
         consumes_int_tool: clamp_bool(obj.get("consumesIntTool"), false),
         is_flee_action: clamp_bool(obj.get("isFleeAction"), false),
     })
@@ -364,9 +390,12 @@ fn sanitize_log_entry(
     };
 
     let cooldown_spec = sanitize_cooldown_spec(obj.get("cooldownSpec"));
+    let duration_spec = sanitize_duration_spec_json(obj.get("durationSpec"));
+    let can_end_manually = cooldown_spec.kind == CooldownKind::PostEffectRounds
+        || duration_spec.kind != DurationKind::None;
     let heal_val = clamp_int(obj.get("healAmount"), 0, MAX_COMBAT_STAT_VALUE * 10, 0);
     let heal_amount = if heal_val > 0 { Some(heal_val) } else { None };
-    let ended_at_round = if cooldown_spec.kind == CooldownKind::PostEffectRounds {
+    let ended_at_round = if can_end_manually {
         obj.get("endedAtRound")
             .and_then(|v| v.as_f64())
             .filter(|n| n.is_finite())
@@ -381,6 +410,9 @@ fn sanitize_log_entry(
         id = fallback_id;
     }
 
+    let consumes_action = clamp_bool(obj.get("consumesAction"), true);
+    let is_anticipation = clamp_bool(obj.get("isAnticipation"), false) && consumes_action;
+
     Some(CombatLogEntry {
         id,
         round: clamp_int(obj.get("round"), 1, max_round, 1),
@@ -393,9 +425,11 @@ fn sanitize_log_entry(
         damage_taken: clamp_int(obj.get("damageTaken"), 0, MAX_COMBAT_STAT_VALUE * 10, 0),
         heal_amount,
         cooldown_spec,
+        duration_spec,
         ended_at_round,
-        consumes_action: clamp_bool(obj.get("consumesAction"), true),
+        consumes_action,
         consumes_nca: clamp_bool(obj.get("consumesNca"), false),
+        is_anticipation,
         consumes_int_tool: clamp_bool(obj.get("consumesIntTool"), false),
         is_flee_action: clamp_bool(obj.get("isFleeAction"), false),
     })

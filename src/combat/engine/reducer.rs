@@ -5,12 +5,14 @@ use crate::combat::constants::{
     MAX_TOKENS_PER_ENTRY, MAX_UNDO_SNAPSHOTS,
 };
 use crate::combat::engine::derive_state::derive_combat_snapshot;
+use crate::combat::engine::durations::sanitize_duration_spec;
 use crate::combat::engine::turn_order::{
     compute_turn_order_from_derived, compute_turn_order_from_roster,
 };
 use crate::combat::types::{
     CombatLogEntry, CombatLogToken, CombatSessionState, CombatSetupDraft, CombatStateWithUndo,
-    CombatantRosterEntry, CombatantStatus, CooldownKind, CooldownSpec, TeamId,
+    CombatantRosterEntry, CombatantStatus, CooldownKind, CooldownSpec, DurationKind, DurationSpec,
+    TeamId,
 };
 use crate::time_util::generate_id;
 
@@ -26,8 +28,10 @@ pub struct CombatLogEntryDraft {
     pub damage_taken: i32,
     pub heal_amount: Option<i32>,
     pub cooldown_spec: CooldownSpec,
+    pub duration_spec: DurationSpec,
     pub consumes_action: bool,
     pub consumes_nca: bool,
+    pub is_anticipation: bool,
     pub consumes_int_tool: bool,
     pub is_flee_action: bool,
 }
@@ -126,6 +130,10 @@ fn sanitize_tokens(
             .and_then(|t| t.ended_at_round)
             .or(raw.ended_at_round);
 
+        let duration_spec = sanitize_duration_spec(raw.duration_spec);
+        let can_end_manually = raw.cooldown_spec.kind == CooldownKind::PostEffectRounds
+            || duration_spec.kind != DurationKind::None;
+
         sanitized.push(CombatLogToken {
             id,
             skill_key,
@@ -133,13 +141,11 @@ fn sanitize_tokens(
             kind: raw.kind,
             ch_cost: clamp_non_neg(raw.ch_cost, MAX_COMBAT_STAT_VALUE * 10),
             cooldown_spec: raw.cooldown_spec,
-            ended_at_round: if raw.cooldown_spec.kind == CooldownKind::PostEffectRounds {
-                prev_ended
-            } else {
-                None
-            },
+            duration_spec,
+            ended_at_round: if can_end_manually { prev_ended } else { None },
             consumes_action: raw.consumes_action,
             consumes_nca: raw.consumes_nca,
+            is_anticipation: raw.is_anticipation && raw.consumes_action,
             consumes_int_tool: raw.consumes_int_tool,
             is_flee_action: raw.is_flee_action,
         });
@@ -207,6 +213,24 @@ fn sanitize_draft_to_entry(
             .unwrap_or(draft.cooldown_spec)
     };
 
+    let duration_spec = {
+        let from_draft = sanitize_duration_spec(draft.duration_spec);
+        if from_draft.kind != DurationKind::None {
+            from_draft
+        } else {
+            tokens
+                .as_ref()
+                .and_then(|toks| {
+                    toks.iter()
+                        .find(|t| t.duration_spec.kind != DurationKind::None)
+                        .map(|t| t.duration_spec)
+                })
+                .unwrap_or_default()
+        }
+    };
+    let can_end_manually = cooldown_spec.kind == CooldownKind::PostEffectRounds
+        || duration_spec.kind != DurationKind::None;
+
     let heal_amount = draft
         .heal_amount
         .filter(|&h| h > 0)
@@ -224,13 +248,15 @@ fn sanitize_draft_to_entry(
         damage_taken: clamp_non_neg(draft.damage_taken, MAX_COMBAT_STAT_VALUE * 10),
         heal_amount,
         cooldown_spec,
-        ended_at_round: if cooldown_spec.kind == CooldownKind::PostEffectRounds {
+        duration_spec,
+        ended_at_round: if can_end_manually {
             ended_at_round
         } else {
             None
         },
         consumes_action: draft.consumes_action,
         consumes_nca: draft.consumes_nca,
+        is_anticipation: draft.is_anticipation && draft.consumes_action,
         consumes_int_tool: draft.consumes_int_tool,
         is_flee_action: draft.is_flee_action,
     })
@@ -484,14 +510,16 @@ pub fn combat_reducer(state: CombatStateWithUndo, action: CombatAction) -> Comba
                 return state;
             };
 
+            let is_endable_token = |t: &CombatLogToken| {
+                (t.cooldown_spec.kind == CooldownKind::PostEffectRounds
+                    || t.duration_spec.kind != DurationKind::None)
+                    && t.ended_at_round.is_none()
+            };
+
             if let (Some(tok_id), Some(tokens)) = (token_id.as_deref(), target.tokens.as_ref())
                 && !tokens.is_empty()
             {
-                let valid = tokens.iter().any(|t| {
-                    t.id == tok_id
-                        && t.cooldown_spec.kind == CooldownKind::PostEffectRounds
-                        && t.ended_at_round.is_none()
-                });
+                let valid = tokens.iter().any(|t| t.id == tok_id && is_endable_token(t));
                 if !valid {
                     return state;
                 }
@@ -505,15 +533,15 @@ pub fn combat_reducer(state: CombatStateWithUndo, action: CombatAction) -> Comba
                         copy
                     })
                     .collect();
-                let all_ended = next_tokens.iter().all(|t| {
-                    t.cooldown_spec.kind != CooldownKind::PostEffectRounds
-                        || t.ended_at_round.is_some()
-                });
+                let all_ended = next_tokens.iter().all(|t| !is_endable_token(t));
                 let mut next_session = session.clone();
                 for e in &mut next_session.entries {
                     if e.id == target.id {
                         e.tokens = Some(next_tokens.clone());
-                        if e.cooldown_spec.kind == CooldownKind::PostEffectRounds && all_ended {
+                        if (e.cooldown_spec.kind == CooldownKind::PostEffectRounds
+                            || e.duration_spec.kind != DurationKind::None)
+                            && all_ended
+                        {
                             e.ended_at_round = Some(session.round);
                         }
                     }
@@ -525,13 +553,12 @@ pub fn combat_reducer(state: CombatStateWithUndo, action: CombatAction) -> Comba
                 };
             }
 
-            let has_sustained_token = target.tokens.as_ref().is_some_and(|toks| {
-                toks.iter().any(|t| {
-                    t.cooldown_spec.kind == CooldownKind::PostEffectRounds
-                        && t.ended_at_round.is_none()
-                })
-            });
-            let has_sustained_entry = target.cooldown_spec.kind == CooldownKind::PostEffectRounds
+            let has_sustained_token = target
+                .tokens
+                .as_ref()
+                .is_some_and(|toks| toks.iter().any(is_endable_token));
+            let has_sustained_entry = (target.cooldown_spec.kind == CooldownKind::PostEffectRounds
+                || target.duration_spec.kind != DurationKind::None)
                 && target.ended_at_round.is_none();
 
             if !has_sustained_entry && !has_sustained_token {
@@ -546,9 +573,7 @@ pub fn combat_reducer(state: CombatStateWithUndo, action: CombatAction) -> Comba
                     }
                     if let Some(toks) = &mut e.tokens {
                         for t in toks {
-                            if t.cooldown_spec.kind == CooldownKind::PostEffectRounds
-                                && t.ended_at_round.is_none()
-                            {
+                            if is_endable_token(t) {
                                 t.ended_at_round = Some(session.round);
                             }
                         }

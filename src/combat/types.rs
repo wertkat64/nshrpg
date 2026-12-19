@@ -37,6 +37,30 @@ pub enum CombatTokenKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DurationKind {
+    None,
+    Actions,
+    RoundsPt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DurationSpec {
+    pub kind: DurationKind,
+    pub value: i32,
+}
+
+impl Default for DurationSpec {
+    fn default() -> Self {
+        Self {
+            kind: DurationKind::None,
+            value: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CooldownKind {
     None,
     IntervalRounds,
@@ -102,10 +126,14 @@ pub struct CombatLogToken {
     pub kind: CombatTokenKind,
     pub ch_cost: i32,
     pub cooldown_spec: CooldownSpec,
+    #[serde(default)]
+    pub duration_spec: DurationSpec,
     pub ended_at_round: Option<i32>,
     pub consumes_action: bool,
     #[serde(default)]
     pub consumes_nca: bool,
+    #[serde(default)]
+    pub is_anticipation: bool,
     pub consumes_int_tool: bool,
     pub is_flee_action: bool,
 }
@@ -126,10 +154,14 @@ pub struct CombatLogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heal_amount: Option<i32>,
     pub cooldown_spec: CooldownSpec,
+    #[serde(default)]
+    pub duration_spec: DurationSpec,
     pub ended_at_round: Option<i32>,
     pub consumes_action: bool,
     #[serde(default)]
     pub consumes_nca: bool,
+    #[serde(default)]
+    pub is_anticipation: bool,
     pub consumes_int_tool: bool,
     pub is_flee_action: bool,
 }
@@ -159,6 +191,24 @@ pub struct DerivedActiveCooldown {
     pub is_exhausted: bool,
     pub available_at_round: Option<i32>,
     pub rounds_remaining: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedActiveEffect {
+    pub entry_id: String,
+    pub token_id: Option<String>,
+    pub combatant_id: String,
+    pub combatant_name: String,
+    pub combatant_team: TeamId,
+    pub skill_key: String,
+    pub skill_name: String,
+    pub duration_spec: DurationSpec,
+    pub cooldown_spec: CooldownSpec,
+    pub started_at_round: i32,
+    pub remaining: i32,
+    pub expires_at_round: Option<i32>,
+    pub expires_this_turn: bool,
+    pub has_post_effect_cd: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +242,7 @@ pub struct DerivedCombatantState {
     pub int_tool_uses_used: i32,
     pub int_tool_uses_remaining: i32,
     pub active_cooldowns: Vec<DerivedActiveCooldown>,
+    pub active_effects: Vec<DerivedActiveEffect>,
     pub tracked_uses: Vec<DerivedTrackedUse>,
     pub is_saigo_low_ch: bool,
     pub is_saigo_zero_ch: bool,
@@ -211,6 +262,7 @@ pub struct DerivedCombatSnapshot {
     pub attacker_team: DerivedTeamRoundState,
     pub defender_team: DerivedTeamRoundState,
     pub active_turn_combatant_id: String,
+    pub active_effects: Vec<DerivedActiveEffect>,
     pub is_atemporal: bool,
 }
 

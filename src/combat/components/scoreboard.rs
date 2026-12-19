@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 use leptos::prelude::*;
 
+use crate::combat::components::active_effects_bar::render_active_effect_status;
 use crate::combat::types::{
     CombatTokenKind, CombatantStatus, DerivedActiveCooldown, DerivedCombatantState,
-    DerivedTrackedUse, TeamId,
+    DerivedTrackedUse, DurationKind, TeamId,
 };
 use crate::i18n::{AppLocale, t, t_args, use_i18n};
 
@@ -89,6 +90,11 @@ pub fn CombatScoreboard(
             tracked_keys.insert(&tu.key);
         }
         let tracked_count = tracked_keys.len();
+        let timed_effects_count = c
+            .active_effects
+            .iter()
+            .filter(|ef| ef.duration_spec.kind != DurationKind::None)
+            .count();
 
         let card_cls = format!(
             "rounded-xl border bg-panel transition {} {}",
@@ -182,6 +188,14 @@ pub fn CombatScoreboard(
                                     ("remaining", c.nca_remaining.to_string()),
                                     ("max", c.nca_max.to_string()),
                                 ])}
+                            </span>
+                        })}
+                        {(timed_effects_count > 0).then(|| view! {
+                            <span
+                                class="flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500/20 px-1.5 text-[11px] font-bold text-amber-300"
+                                title=t(loc, "combat_card_active_effects_heading")
+                            >
+                                {format!("⏱ {timed_effects_count}")}
                             </span>
                         })}
                         {(tracked_count > 0).then(|| view! {
@@ -311,6 +325,52 @@ pub fn CombatScoreboard(
                                     ])}
                                 </span>
                             </div>
+
+                            {(!c.active_effects.is_empty()).then(|| {
+                                let timed: Vec<_> = c
+                                    .active_effects
+                                    .iter()
+                                    .filter(|ef| ef.duration_spec.kind != DurationKind::None)
+                                    .cloned()
+                                    .collect();
+                                (!timed.is_empty()).then(|| view! {
+                                    <div class="flex flex-col gap-1.5">
+                                        <span class="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                                            {t(loc, "combat_card_active_effects_heading")}
+                                        </span>
+                                        <div class="flex flex-wrap gap-1.5">
+                                            {timed.into_iter().map(|ef| {
+                                                let ef_tid = format!("combat-card-effect-{}-{}", c_id_for_cd, ef.entry_id);
+                                                let eid = ef.entry_id.clone();
+                                                let tok_id = ef.token_id.clone();
+                                                let is_urgent = ef.expires_this_turn
+                                                    || (ef.duration_spec.kind == DurationKind::Actions && ef.remaining <= 1);
+                                                let chip_cls = if is_urgent {
+                                                    "flex items-center gap-2 rounded-lg border border-warn/60 bg-warn/15 px-2.5 py-1 text-xs text-ink"
+                                                } else {
+                                                    "flex items-center gap-2 rounded-lg border border-amber-400/40 bg-amber-500/10 px-2.5 py-1 text-xs text-ink"
+                                                };
+                                                let status_txt = render_active_effect_status(loc, &ef);
+                                                view! {
+                                                    <div class=chip_cls data-testid=ef_tid>
+                                                        <span>
+                                                            <strong>{ef.skill_name.clone()}</strong>
+                                                            {format!(" · {status_txt}")}
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            class="cursor-pointer rounded border border-warn/60 bg-panel px-2 py-0.5 text-[11px] font-semibold text-warn hover:bg-warn/20"
+                                                            on:click=move |_| on_end_sustained_cooldown.run((eid.clone(), tok_id.clone()))
+                                                        >
+                                                            {t(loc, "combat_cd_end_sustained")}
+                                                        </button>
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    </div>
+                                })
+                            })}
 
                             {(!c.active_cooldowns.is_empty()).then(|| view! {
                                 <div class="flex flex-wrap gap-1.5">

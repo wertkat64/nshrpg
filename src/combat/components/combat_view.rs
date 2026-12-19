@@ -4,6 +4,7 @@ use leptos::prelude::*;
 use crate::ability_sheet::{
     AbilitySheetData, AbilitySheetSidePanel, ActiveSheetConfig, resolve_sheet_stats,
 };
+use crate::combat::components::active_effects_bar::ActiveEffectsBar;
 use crate::combat::components::header_bar::CombatHeaderBar;
 use crate::combat::components::log_panel::CombatLogPanel;
 use crate::combat::components::scoreboard::CombatScoreboard;
@@ -234,6 +235,21 @@ pub fn CombatView(
                         let can_undo_sig = Signal::derive(move || !combat_state.get().undo_stack.is_empty());
 
                         view! {
+                            <CombatScoreboard
+                                combatants=Signal::derive(move || snap_sig.get().combatants)
+                                active_turn_combatant_id=Signal::derive(move || snap_sig.get().active_turn_combatant_id)
+                                on_end_sustained_cooldown=Callback::new(move |(entry_id, token_id)| {
+                                    on_dispatch.run(CombatAction::EndSustainedCooldown { entry_id, token_id });
+                                })
+                            />
+
+                            <ActiveEffectsBar
+                                effects=Signal::derive(move || snap_sig.get().active_effects)
+                                on_end_effect=Callback::new(move |(entry_id, token_id)| {
+                                    on_dispatch.run(CombatAction::EndSustainedCooldown { entry_id, token_id });
+                                })
+                            />
+
                             <CombatHeaderBar
                                 round=round_sig
                                 snapshot=snap_sig
@@ -241,14 +257,6 @@ pub fn CombatView(
                                 on_pass_turn=Callback::new(move |_| on_dispatch.run(CombatAction::PassTurn))
                                 on_undo=Callback::new(move |_| on_dispatch.run(CombatAction::Undo))
                                 on_reset=Callback::new(move |_| on_dispatch.run(CombatAction::ResetToSetup))
-                            />
-
-                            <CombatScoreboard
-                                combatants=Signal::derive(move || snap_sig.get().combatants)
-                                active_turn_combatant_id=Signal::derive(move || snap_sig.get().active_turn_combatant_id)
-                                on_end_sustained_cooldown=Callback::new(move |(entry_id, token_id)| {
-                                    on_dispatch.run(CombatAction::EndSustainedCooldown { entry_id, token_id });
-                                })
                             />
 
                             <CombatLogPanel

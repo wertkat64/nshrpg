@@ -1,5 +1,6 @@
 pub mod cooldowns;
 pub mod derive_state;
+pub mod durations;
 pub mod reducer;
 pub mod skill_inference;
 pub mod turn_order;
@@ -13,10 +14,15 @@ pub use derive_state::{
     SkillCooldownWarning, SkillCooldownWarningCode, derive_combat_snapshot,
     get_skill_cooldown_warning,
 };
+pub use durations::{
+    DurationEvaluation, entry_counts_for_action_duration, evaluate_duration_status,
+    extract_catalog_duration_spec, extract_catalog_duration_specs, format_duration_spec_short,
+    sanitize_duration_spec,
+};
 pub use reducer::{CombatAction, CombatLogEntryDraft, combat_reducer};
 pub use skill_inference::{
     ESSENTIAL_ACTIONS, EssentialActionKey, EssentialActionPreset, InferredSkillDefaults,
-    SkillSuggestion, SkillSuggestionSource, get_essential_action_label,
+    SkillSuggestion, SkillSuggestionSource, clean_skill_query, get_essential_action_label,
     infer_from_catalog_technique, infer_from_essential_action, infer_from_sheet_technique,
     infer_from_tool_preset, search_skill_suggestions,
 };

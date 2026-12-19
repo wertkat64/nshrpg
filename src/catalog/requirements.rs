@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::catalog::types::{CatalogIndex, CatalogRequirement, CatalogTechnique};
+use crate::catalog::types::{
+    CatalogIndex, CatalogNormalizedNames, CatalogRequirement, CatalogTechnique,
+};
 use crate::rules::{CatalogTechniqueSummary, MarkdownCatalogResolver, StatKey, StatsMap};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +95,7 @@ pub fn to_catalog_technique_summary(tech: &CatalogTechnique) -> CatalogTechnique
 }
 
 pub fn build_catalog_index(techniques: Vec<CatalogTechnique>) -> CatalogIndex {
+    let mut normalized_names = Vec::with_capacity(techniques.len());
     let mut by_id = HashMap::with_capacity(techniques.len());
     let mut by_normalized_name = HashMap::with_capacity(techniques.len());
     let mut search_text_by_id = HashMap::with_capacity(techniques.len());
@@ -105,12 +108,23 @@ pub fn build_catalog_index(techniques: Vec<CatalogTechnique>) -> CatalogIndex {
 
         let norm_name = normalize_search_text(&tech.name);
         if !norm_name.is_empty() && !by_normalized_name.contains_key(&norm_name) {
-            by_normalized_name.insert(norm_name, tech.clone());
+            by_normalized_name.insert(norm_name.clone(), tech.clone());
         }
         let norm_romaji = normalize_search_text(&tech.romaji_name);
         if !norm_romaji.is_empty() && !by_normalized_name.contains_key(&norm_romaji) {
-            by_normalized_name.insert(norm_romaji, tech.clone());
+            by_normalized_name.insert(norm_romaji.clone(), tech.clone());
         }
+        let norm_spanish = tech
+            .spanish_name
+            .as_deref()
+            .map(normalize_search_text)
+            .unwrap_or_default();
+
+        normalized_names.push(CatalogNormalizedNames {
+            name: norm_name,
+            romaji: norm_romaji,
+            spanish: norm_spanish,
+        });
 
         search_text_by_id.insert(tech.id.clone(), build_technique_search_text(tech));
         village_set.insert(tech.village.clone());
@@ -135,6 +149,7 @@ pub fn build_catalog_index(techniques: Vec<CatalogTechnique>) -> CatalogIndex {
 
     CatalogIndex {
         techniques,
+        normalized_names,
         by_id,
         by_normalized_name,
         search_text_by_id,

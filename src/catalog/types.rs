@@ -118,8 +118,16 @@ pub struct CatalogParseWarning {
 }
 
 #[derive(Debug, Clone)]
+pub struct CatalogNormalizedNames {
+    pub name: String,
+    pub romaji: String,
+    pub spanish: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct CatalogIndex {
     pub techniques: Vec<CatalogTechnique>,
+    pub normalized_names: Vec<CatalogNormalizedNames>,
     pub by_id: HashMap<String, CatalogTechnique>,
     pub by_normalized_name: HashMap<String, CatalogTechnique>,
     pub search_text_by_id: HashMap<String, String>,

@@ -1311,3 +1311,157 @@ async fn e2e_combat_personal_ability_sheet_search_and_per_line_copy() {
     ctx.assert_no_runtime_errors().await;
     ctx.close().await;
 }
+
+// ---------------------------------------------------------------------------
+// 7. Combat Effect Durations E2E: DUR popover (PT & Actions), Anticipation skip,
+//    Active Effects bar, exact caster PT expiry, and Post-Effect CD linkage
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "Headless Chromium E2E test — build `dist/` with `trunk build --release` first"]
+async fn e2e_combat_effect_durations_pt_actions_anticipation_and_post_cd() {
+    let ctx = E2eContext::launch().await;
+
+    // Go straight to Combat tab and start a 1v1 (Attacker VEL 10 goes first, Defender VEL 6 second)
+    ctx.click_testid("tab-combat").await;
+    ctx.wait_testid("combat-setup-panel").await;
+    ctx.fill_testid("combat-setup-vel-slot-attacker-1", "10")
+        .await;
+    ctx.fill_testid("combat-setup-vel-slot-defender-1", "6")
+        .await;
+    ctx.click_testid("combat-setup-start").await;
+
+    // Verify Round + Pass Turn bar is positioned below the scoreboard and right before the combat log
+    assert!(
+        ctx.eval_bool(
+            r#"
+            const sb = document.querySelector('[data-testid="combat-scoreboard"]');
+            const hdr = document.querySelector('[data-testid="combat-header-bar"]');
+            const log = document.querySelector('[data-testid="combat-log-panel"]');
+            if (!sb || !hdr || !log) return false;
+            const sbBeforeHdr = Boolean(sb.compareDocumentPosition(hdr) & Node.DOCUMENT_POSITION_FOLLOWING);
+            const hdrBeforeLog = Boolean(hdr.compareDocumentPosition(log) & Node.DOCUMENT_POSITION_FOLLOWING);
+            return sbBeforeHdr && hdrBeforeLog;
+            "#
+        )
+        .await,
+        "Expected combat-header-bar (Round & PT) between scoreboard and combat log"
+    );
+
+    // Lazy 3-char threshold: 2 chars shows lightweight hint (no suggestions), 3 chars opens suggestions
+    ctx.wait_testid("combat-form-skill-input").await;
+    ctx.fill_testid("combat-form-skill-input", "de").await;
+    ctx.wait_testid("combat-form-min-chars-hint").await;
+    ctx.wait_count(r#"[data-testid="combat-form-suggestions"]"#, 0)
+        .await;
+    ctx.fill_testid("combat-form-skill-input", "def").await;
+    ctx.wait_testid("combat-form-suggestions").await;
+    ctx.fill_testid("combat-form-skill-input", "").await;
+
+    // Attacker creates a Clone token, sets DUR = 1 PT and CD = 3R+ via popovers, then saves
+    ctx.click_testid("combat-form-chip-attack").await;
+    ctx.wait_count(r#"span[data-testid^="combat-form-token-"]"#, 1)
+        .await;
+
+    // Open DUR popover -> set custom value = 1 -> apply PT / R
+    ctx.click_selector(r#"[data-testid^="combat-form-token-dur-"]"#)
+        .await;
+    let first_dur_input_tid = ctx
+        .eval_string(
+            r#"return document.querySelector('[data-testid^="combat-form-token-dur-input-"]')?.getAttribute('data-testid') || '';"#,
+        )
+        .await;
+    ctx.fill_testid(&first_dur_input_tid, "1").await;
+    ctx.click_selector(r#"[data-testid^="combat-form-token-dur-apply-pt-"]"#)
+        .await;
+    ctx.expect_contains_selector(r#"[data-testid^="combat-form-token-dur-"]"#, "1 PT")
+        .await;
+
+    // Open CD popover -> pick 3R+
+    ctx.click_selector(r#"[data-testid^="combat-form-token-cd-"]"#)
+        .await;
+    ctx.eval_void(
+        r#"
+        const btn = Array.from(document.querySelectorAll('[role="menu"] button'))
+            .find((b) => b.textContent.trim() === '3R+');
+        if (btn) btn.click();
+        "#,
+    )
+    .await;
+    ctx.click_testid("combat-form-submit").await;
+
+    // Active Effects bar shows the effect until R2 PT with +CD 3R
+    ctx.wait_testid("combat-active-effects-bar").await;
+    ctx.expect_contains_testid("combat-active-effects-bar", "Hasta R2 PT")
+        .await;
+    ctx.expect_contains_testid("combat-active-effects-bar", "+CD 3R")
+        .await;
+
+    // Add a 2-action effect using custom Actions in DUR popover
+    ctx.click_testid("combat-form-chip-attack").await;
+    ctx.click_selector(r#"[data-testid^="combat-form-token-dur-"]"#)
+        .await;
+    let dur_input_tid = ctx
+        .eval_string(
+            r#"return document.querySelector('[data-testid^="combat-form-token-dur-input-"]')?.getAttribute('data-testid') || '';"#,
+        )
+        .await;
+    ctx.fill_testid(&dur_input_tid, "2").await;
+    ctx.click_selector(r#"[data-testid^="combat-form-token-dur-apply-act-"]"#)
+        .await;
+    ctx.click_testid("combat-form-submit").await;
+    ctx.expect_contains_testid("combat-active-effects-bar", "2/2 acc")
+        .await;
+
+    // Log an Anticipation by Defender -> consumes 1 Defender action, but Burn stays at 2/2 acc!
+    ctx.click_testid("combat-form-player-slot-defender-1").await;
+    ctx.click_testid("combat-form-chip-attack").await;
+    ctx.click_testid("combat-form-mode-anticipation").await;
+    ctx.click_testid("combat-form-submit").await;
+    ctx.expect_contains_testid("combat-defender-actions", "2/3 ACC")
+        .await;
+    ctx.expect_contains_testid("combat-active-effects-bar", "2/2 acc")
+        .await;
+
+    // Log a normal ACC by Defender -> Burn ticks down to 1/2 acc
+    ctx.click_testid("combat-form-player-slot-defender-1").await;
+    ctx.click_testid("combat-form-chip-attack").await;
+    ctx.click_testid("combat-form-submit").await;
+    ctx.expect_contains_testid("combat-active-effects-bar", "1/2 acc")
+        .await;
+
+    // Log a 2nd normal ACC -> Burn expires cleanly (only 1 active effect left: the 1 PT skill)
+    ctx.click_testid("combat-form-player-slot-defender-1").await;
+    ctx.click_testid("combat-form-chip-attack").await;
+    ctx.click_testid("combat-form-submit").await;
+    ctx.wait_count(r#"[data-testid^="combat-active-effect-"]"#, 1)
+        .await;
+
+    // Pass Turn twice -> enters Round 2 (Attacker's turn) -> shows "Expira en este PT (R2)"
+    ctx.click_testid("combat-pass-turn-btn").await;
+    ctx.click_testid("combat-pass-turn-btn").await;
+    ctx.expect_contains_testid("combat-round-badge", "Ronda 2")
+        .await;
+    ctx.expect_contains_testid("combat-active-effects-bar", "Expira en este PT (R2)")
+        .await;
+
+    // Attacker passes turn in R2 -> effect expires immediately and enters CD R1 -> R5!
+    ctx.click_testid("combat-pass-turn-btn").await;
+    ctx.wait_count(r#"[data-testid="combat-active-effects-bar"]"#, 0)
+        .await;
+    ctx.click_testid("combat-accordion-toggle-slot-attacker-1")
+        .await;
+    ctx.expect_contains_testid("combat-accordion-body-slot-attacker-1", "R1 → R5")
+        .await;
+
+    // Zero horizontal overflow on desktop & mobile
+    ctx.set_viewport(1280, 800).await;
+    ctx.assert_no_horizontal_overflow("combat durations desktop")
+        .await;
+    ctx.set_viewport(390, 844).await;
+    ctx.assert_no_horizontal_overflow("combat durations mobile")
+        .await;
+
+    ctx.assert_no_runtime_errors().await;
+    ctx.close().await;
+}

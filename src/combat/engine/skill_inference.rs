@@ -5,14 +5,19 @@ use regex::Regex;
 use crate::catalog::requirements::normalize_search_text;
 use crate::catalog::types::{CatalogIndex, CatalogTechnique};
 use crate::combat::constants::{
-    DEFAULT_TOOL_KIT_PRESETS, FLEE_COMMAND_ID, REACTION_COMMAND_ID_FRAGMENTS,
-    SAIGO_LOW_CH_FORCED_COST, ToolKitPreset,
+    DEFAULT_TOOL_KIT_PRESETS, FLEE_COMMAND_ID, MIN_SKILL_SUGGESTION_QUERY_CHARS,
+    REACTION_COMMAND_ID_FRAGMENTS, SAIGO_LOW_CH_FORCED_COST, ToolKitPreset,
 };
 use crate::combat::engine::cooldowns::{
     extract_catalog_cooldown_presets, format_cooldown_spec_short, preset_key_to_spec,
     spec_to_preset_key,
 };
-use crate::combat::types::{CombatTokenKind, CooldownPresetKey, DerivedCombatantState};
+use crate::combat::engine::durations::{
+    extract_catalog_duration_specs, format_duration_spec_short,
+};
+use crate::combat::types::{
+    CombatTokenKind, CooldownPresetKey, DerivedCombatantState, DurationKind, DurationSpec,
+};
 use crate::i18n::AppLocale;
 use crate::rules::{
     CharacterTechnique, FormulaEvaluationResult, StatsMap, TechniqueCategory, TechniqueEffectType,
@@ -51,8 +56,11 @@ pub struct InferredSkillDefaults {
     pub token_kind: CombatTokenKind,
     pub ch_cost: i32,
     pub cooldown_preset_key: CooldownPresetKey,
+    pub duration_spec: DurationSpec,
+    pub duration_options: Vec<DurationSpec>,
     pub consumes_action: bool,
     pub consumes_nca: bool,
+    pub is_anticipation: bool,
     pub consumes_int_tool: bool,
     pub is_flee_action: bool,
     pub is_healing_skill: bool,
@@ -174,6 +182,16 @@ fn defense_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)defens|evasi|anulaci|reflexi|deflexi").unwrap())
 }
 
+fn anticipation_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)anticip").unwrap())
+}
+
+fn offensive_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)ofensiv").unwrap())
+}
+
 fn passive_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)pasiv").unwrap())
@@ -252,8 +270,11 @@ pub fn infer_from_essential_action(
         token_kind: CombatTokenKind::Essential,
         ch_cost: apply_saigo_floor(preset.ch_cost, preset.consumes_action, is_saigo_low_ch),
         cooldown_preset_key: preset.cooldown_preset_key,
+        duration_spec: DurationSpec::default(),
+        duration_options: Vec::new(),
         consumes_action: preset.consumes_action,
         consumes_nca: false,
+        is_anticipation: false,
         consumes_int_tool: preset.consumes_int_tool,
         is_flee_action: preset.is_flee_action,
         is_healing_skill: preset.key == EssentialActionKey::Heal,
@@ -271,8 +292,11 @@ pub fn infer_from_tool_preset(
         token_kind: CombatTokenKind::Tool,
         ch_cost: apply_saigo_floor(preset.chakra_cost, preset.consumes_action, is_saigo_low_ch),
         cooldown_preset_key: CooldownPresetKey::None,
+        duration_spec: DurationSpec::default(),
+        duration_options: Vec::new(),
         consumes_action: preset.consumes_action,
         consumes_nca: preset.consumes_nca,
+        is_anticipation: false,
         consumes_int_tool: preset.consumes_int_tool,
         is_flee_action: false,
         is_healing_skill: false,
@@ -290,6 +314,8 @@ pub fn infer_from_catalog_technique(
         .first()
         .map(|p| spec_to_preset_key(p.spec))
         .unwrap_or(CooldownPresetKey::None);
+    let duration_options = extract_catalog_duration_specs(&tech.description);
+    let duration_spec = duration_options.first().copied().unwrap_or_default();
 
     let is_passive = tech.category == TechniqueCategory::Passive
         || tech.types.iter().any(|t| passive_re().is_match(t));
@@ -304,6 +330,9 @@ pub fn infer_from_catalog_technique(
 
     let consumes_action = !(is_passive || is_defensive_or_reaction || is_explicit_nca);
     let consumes_nca = !consumes_action && !is_passive && !is_defensive_or_reaction && is_explicit_nca;
+    let is_anticipation = consumes_action
+        && tech.types.iter().any(|t| anticipation_re().is_match(t))
+        && !tech.types.iter().any(|t| offensive_re().is_match(t));
     let consumes_int_tool = matches_int_tool_preset(&tech.name)
         || tech.types.iter().any(|t| supp_type_re().is_match(t))
         || int_tool_re().is_match(&tech.description);
@@ -337,8 +366,11 @@ pub fn infer_from_catalog_technique(
         token_kind,
         ch_cost: apply_saigo_floor(base_ch, consumes_action, is_saigo_low_ch),
         cooldown_preset_key,
+        duration_spec,
+        duration_options,
         consumes_action,
         consumes_nca,
+        is_anticipation,
         consumes_int_tool,
         is_flee_action,
         is_healing_skill,
@@ -375,8 +407,11 @@ pub fn infer_from_sheet_technique(
                 },
                 ch_cost: apply_saigo_floor(0, true, is_saigo_low_ch),
                 cooldown_preset_key: CooldownPresetKey::None,
+                duration_spec: DurationSpec::default(),
+                duration_options: Vec::new(),
                 consumes_action: true,
                 consumes_nca: false,
+                is_anticipation: false,
                 consumes_int_tool,
                 is_flee_action: cat_ref.catalog_id == FLEE_COMMAND_ID,
                 is_healing_skill,
@@ -389,6 +424,8 @@ pub fn infer_from_sheet_technique(
                 .first()
                 .map(|p| spec_to_preset_key(p.spec))
                 .unwrap_or(CooldownPresetKey::None);
+            let duration_options = extract_catalog_duration_specs(&custom.description);
+            let duration_spec = duration_options.first().copied().unwrap_or_default();
 
             let is_passive = custom.category == TechniqueCategory::Passive;
             let is_defense = custom.effect_type == TechniqueEffectType::Defense;
@@ -427,8 +464,11 @@ pub fn infer_from_sheet_technique(
                 token_kind,
                 ch_cost: apply_saigo_floor(base_ch, consumes_action, is_saigo_low_ch),
                 cooldown_preset_key,
+                duration_spec,
+                duration_options,
                 consumes_action,
                 consumes_nca,
+                is_anticipation: false,
                 consumes_int_tool,
                 is_flee_action: false,
                 is_healing_skill,
@@ -498,12 +538,29 @@ fn format_suggestion_sublabel(
     if defaults.ch_cost > 0 || parts.is_empty() {
         parts.push(format!("{} CH", defaults.ch_cost));
     }
+    if defaults.duration_options.len() >= 2 {
+        let joined = defaults
+            .duration_options
+            .iter()
+            .map(|spec| format_duration_spec_short(*spec, locale))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        parts.push(joined);
+    } else if defaults.duration_spec.kind != DurationKind::None {
+        parts.push(format_duration_spec_short(defaults.duration_spec, locale));
+    }
     if defaults.cooldown_preset_key != CooldownPresetKey::None {
         parts.push(format_cooldown_spec_short(preset_key_to_spec(
             defaults.cooldown_preset_key,
         )));
     }
     parts.join(" · ")
+}
+
+pub fn clean_skill_query(query: &str) -> &str {
+    query
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '+' | '-' | '/'))
+        .trim()
 }
 
 pub fn search_skill_suggestions(
@@ -513,163 +570,202 @@ pub fn search_skill_suggestions(
     locale: AppLocale,
     limit: usize,
 ) -> Vec<SkillSuggestion> {
-    let cleaned = query.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '+' | '-' | '/'));
+    let cleaned = clean_skill_query(query);
+    if cleaned.chars().count() < MIN_SKILL_SUGGESTION_QUERY_CHARS {
+        return Vec::new();
+    }
     let norm_query = normalize_search_text(cleaned);
-    let mut scored: Vec<(f64, SkillSuggestion)> = Vec::new();
+    if norm_query.chars().count() < MIN_SKILL_SUGGESTION_QUERY_CHARS {
+        return Vec::new();
+    }
+
+    enum Candidate<'a> {
+        Sheet(&'a CharacterTechnique),
+        Essential(&'a EssentialActionPreset),
+        Tool(&'a ToolKitPreset),
+        Glossary(&'a CatalogTechnique),
+    }
+
+    struct ScoredCandidate<'a> {
+        score: f64,
+        key: String,
+        sort_label: &'a str,
+        candidate: Candidate<'a>,
+    }
+
+    let mut candidates: Vec<ScoredCandidate<'_>> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
 
-    // 1. Sheet techniques
+    // 1. Sheet techniques (lightweight scoring before inference)
     for tech in &combatant.roster.sheet_techniques {
-        let defaults = infer_from_sheet_technique(
-            tech,
-            catalog_index,
-            combatant.is_saigo_low_ch,
-            combatant.roster.stats,
-        );
-        if seen_keys.contains(&defaults.skill_key) {
+        let (key, raw_name, catalog_extra) = match tech {
+            CharacterTechnique::Catalog(r) => {
+                let extra = catalog_index
+                    .and_then(|idx| idx.search_text_by_id.get(&r.catalog_id))
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
+                let name = catalog_index
+                    .and_then(|idx| idx.by_id.get(&r.catalog_id))
+                    .map(|t| t.name.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(if r.cached_name.is_empty() {
+                        r.catalog_id.as_str()
+                    } else {
+                        r.cached_name.as_str()
+                    });
+                (r.catalog_id.clone(), name, extra)
+            }
+            CharacterTechnique::Custom(c) => (format!("sheet-{}", c.id), c.name.as_str(), ""),
+        };
+        if seen_keys.contains(&key) {
             continue;
         }
-        let norm_name = normalize_search_text(&defaults.skill_name);
-        let catalog_extra = match (tech, catalog_index) {
-            (CharacterTechnique::Catalog(r), Some(idx)) => idx
-                .search_text_by_id
-                .get(&r.catalog_id)
-                .map(|s| s.as_str())
-                .unwrap_or(""),
-            _ => "",
-        };
-        let match_score = if !norm_query.is_empty() {
-            score_match(&norm_name, &norm_query).max(score_match(catalog_extra, &norm_query) * 0.8)
-        } else {
-            10.0
-        };
+        let norm_name = normalize_search_text(raw_name);
+        let match_score = score_match(&norm_name, &norm_query)
+            .max(score_match(catalog_extra, &norm_query) * 0.8);
         if match_score > 0.0 {
-            seen_keys.insert(defaults.skill_key.clone());
-            let sublabel = format_suggestion_sublabel(&defaults, locale, None);
-            let key = defaults.skill_key.clone();
-            let label = defaults.skill_name.clone();
-            scored.push((
-                source_priority(SkillSuggestionSource::Sheet) + match_score,
-                SkillSuggestion {
-                    key,
-                    source: SkillSuggestionSource::Sheet,
-                    label,
-                    sublabel,
-                    defaults,
-                },
-            ));
+            seen_keys.insert(key.clone());
+            candidates.push(ScoredCandidate {
+                score: source_priority(SkillSuggestionSource::Sheet) + match_score,
+                key,
+                sort_label: raw_name,
+                candidate: Candidate::Sheet(tech),
+            });
         }
     }
 
     // 2. Built-in essentials
     for preset in ESSENTIAL_ACTIONS {
-        let defaults = infer_from_essential_action(preset, locale, combatant.is_saigo_low_ch);
-        let match_score = if !norm_query.is_empty() {
-            score_match(&normalize_search_text(preset.label_es), &norm_query)
-                .max(score_match(&normalize_search_text(preset.label_en), &norm_query))
-        } else {
-            5.0
-        };
-        if match_score > 0.0 {
-            seen_keys.insert(defaults.skill_key.clone());
-            let sublabel = format_suggestion_sublabel(&defaults, locale, None);
-            let key = defaults.skill_key.clone();
-            let label = defaults.skill_name.clone();
-            scored.push((
-                source_priority(SkillSuggestionSource::Essential) + match_score,
-                SkillSuggestion {
-                    key,
-                    source: SkillSuggestionSource::Essential,
-                    label,
-                    sublabel,
-                    defaults,
-                },
-            ));
+        let match_score = score_match(&normalize_search_text(preset.label_es), &norm_query)
+            .max(score_match(&normalize_search_text(preset.label_en), &norm_query));
+        if match_score > 0.0 && seen_keys.insert(preset.skill_key.to_string()) {
+            candidates.push(ScoredCandidate {
+                score: source_priority(SkillSuggestionSource::Essential) + match_score,
+                key: preset.skill_key.to_string(),
+                sort_label: get_essential_action_label(preset, locale),
+                candidate: Candidate::Essential(preset),
+            });
         }
     }
 
     // 3. Tools
     for tool in DEFAULT_TOOL_KIT_PRESETS {
-        let defaults = infer_from_tool_preset(tool, combatant.is_saigo_low_ch);
-        let match_score = if !norm_query.is_empty() {
-            score_match(&normalize_search_text(tool.name), &norm_query)
-        } else if tool.consumes_int_tool {
-            4.0
-        } else {
-            0.0
-        };
-        if match_score > 0.0 {
-            seen_keys.insert(defaults.skill_key.clone());
-            let sublabel = format_suggestion_sublabel(&defaults, locale, None);
-            let key = defaults.skill_key.clone();
-            let label = defaults.skill_name.clone();
-            scored.push((
-                source_priority(SkillSuggestionSource::Tool) + match_score,
+        let match_score = score_match(&normalize_search_text(tool.name), &norm_query);
+        let tool_key = format!("tool-{}", tool.key);
+        if match_score > 0.0 && seen_keys.insert(tool_key.clone()) {
+            candidates.push(ScoredCandidate {
+                score: source_priority(SkillSuggestionSource::Tool) + match_score,
+                key: tool_key,
+                sort_label: tool.name,
+                candidate: Candidate::Tool(tool),
+            });
+        }
+    }
+
+    // 4. Official glossary catalog (zero allocations, pre-normalized names, deferred regex inference!)
+    if let Some(idx) = catalog_index {
+        for (i, tech) in idx.techniques.iter().enumerate() {
+            if seen_keys.contains(&tech.id) {
+                continue;
+            }
+            let name_score = if let Some(names) = idx.normalized_names.get(i) {
+                score_match(&names.name, &norm_query)
+                    .max(score_match(&names.romaji, &norm_query))
+                    .max(score_match(&names.spanish, &norm_query))
+            } else {
+                score_match(&normalize_search_text(&tech.name), &norm_query)
+            };
+            let full_score = if name_score > 0.0 {
+                name_score
+            } else {
+                let search_text = idx
+                    .search_text_by_id
+                    .get(&tech.id)
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
+                score_match(search_text, &norm_query) * 0.6
+            };
+            if full_score > 0.0 {
+                seen_keys.insert(tech.id.clone());
+                candidates.push(ScoredCandidate {
+                    score: source_priority(SkillSuggestionSource::Glossary) + full_score,
+                    key: tech.id.clone(),
+                    sort_label: &tech.name,
+                    candidate: Candidate::Glossary(tech),
+                });
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.sort_label.cmp(b.sort_label))
+    });
+
+    // Run full inference (cooldown/duration/heal regexes) ONLY on the final top `limit` winners!
+    candidates
+        .into_iter()
+        .take(limit)
+        .map(|item| match item.candidate {
+            Candidate::Sheet(tech) => {
+                let defaults = infer_from_sheet_technique(
+                    tech,
+                    catalog_index,
+                    combatant.is_saigo_low_ch,
+                    combatant.roster.stats,
+                );
+                let sublabel = format_suggestion_sublabel(&defaults, locale, None);
+                let label = defaults.skill_name.clone();
                 SkillSuggestion {
-                    key,
+                    key: item.key,
+                    source: SkillSuggestionSource::Sheet,
+                    label,
+                    sublabel,
+                    defaults,
+                }
+            }
+            Candidate::Essential(preset) => {
+                let defaults =
+                    infer_from_essential_action(preset, locale, combatant.is_saigo_low_ch);
+                let sublabel = format_suggestion_sublabel(&defaults, locale, None);
+                let label = defaults.skill_name.clone();
+                SkillSuggestion {
+                    key: item.key,
+                    source: SkillSuggestionSource::Essential,
+                    label,
+                    sublabel,
+                    defaults,
+                }
+            }
+            Candidate::Tool(tool) => {
+                let defaults = infer_from_tool_preset(tool, combatant.is_saigo_low_ch);
+                let sublabel = format_suggestion_sublabel(&defaults, locale, None);
+                let label = defaults.skill_name.clone();
+                SkillSuggestion {
+                    key: item.key,
                     source: SkillSuggestionSource::Tool,
                     label,
                     sublabel,
                     defaults,
-                },
-            ));
-        }
-    }
-
-    // 4. Official glossary catalog
-    if let Some(idx) = catalog_index
-        && !norm_query.is_empty()
-    {
-        for tech in &idx.techniques {
-            if seen_keys.contains(&tech.id) {
-                continue;
+                }
             }
-            let name_score = score_match(&normalize_search_text(&tech.name), &norm_query)
-                .max(score_match(
-                    &normalize_search_text(&tech.romaji_name),
-                    &norm_query,
-                ))
-                .max(score_match(
-                    &normalize_search_text(tech.spanish_name.as_deref().unwrap_or("")),
-                    &norm_query,
-                ));
-            let search_text = idx
-                .search_text_by_id
-                .get(&tech.id)
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            let full_score = if name_score > 0.0 {
-                name_score
-            } else {
-                score_match(search_text, &norm_query) * 0.6
-            };
-            if full_score > 0.0 {
+            Candidate::Glossary(tech) => {
                 let defaults = infer_from_catalog_technique(
                     tech,
                     combatant.is_saigo_low_ch,
                     combatant.roster.stats,
                 );
-                seen_keys.insert(tech.id.clone());
                 let sublabel = format_suggestion_sublabel(&defaults, locale, Some(&tech.branch));
-                scored.push((
-                    source_priority(SkillSuggestionSource::Glossary) + full_score,
-                    SkillSuggestion {
-                        key: tech.id.clone(),
-                        source: SkillSuggestionSource::Glossary,
-                        label: tech.name.clone(),
-                        sublabel,
-                        defaults,
-                    },
-                ));
+                SkillSuggestion {
+                    key: item.key,
+                    source: SkillSuggestionSource::Glossary,
+                    label: tech.name.clone(),
+                    sublabel,
+                    defaults,
+                }
             }
-        }
-    }
-
-    scored.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.1.label.cmp(&b.1.label))
-    });
-
-    scored.into_iter().take(limit).map(|(_, item)| item).collect()
+        })
+        .collect()
 }
