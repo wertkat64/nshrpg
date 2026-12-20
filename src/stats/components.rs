@@ -30,6 +30,7 @@ pub fn StatsCalculator(
     stats: Signal<StatsMap>,
     #[prop(default = Signal::derive(|| 0))] vit_bonus: Signal<i32>,
     #[prop(default = Signal::derive(|| 0))] ch_bonus: Signal<i32>,
+    #[prop(default = Signal::derive(|| 0))] int_uses_bonus: Signal<i32>,
     on_change: Callback<StatsMap>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -100,7 +101,10 @@ pub fn StatsCalculator(
                 vit_bonus=vit_bonus
                 ch_bonus=ch_bonus
             />
-            <SpecialEffectsPanel effects=Signal::derive(move || result.get().special_effects) />
+            <SpecialEffectsPanel
+                effects=Signal::derive(move || result.get().special_effects)
+                int_uses_bonus=int_uses_bonus
+            />
         </div>
     }
 }
@@ -481,7 +485,10 @@ fn DerivedPanel(
 }
 
 #[component]
-fn SpecialEffectsPanel(effects: Signal<SpecialEffects>) -> impl IntoView {
+fn SpecialEffectsPanel(
+    effects: Signal<SpecialEffects>,
+    int_uses_bonus: Signal<i32>,
+) -> impl IntoView {
     let i18n = use_i18n();
 
     view! {
@@ -502,10 +509,22 @@ fn SpecialEffectsPanel(effects: Signal<SpecialEffects>) -> impl IntoView {
                     </span>
                     <span class="text-sm text-ink" data-testid="special-int-items">
                         <strong class="text-lg text-accent">
-                            {move || effects.get().supplementary_items}
+                            {move || (effects.get().supplementary_items + int_uses_bonus.get()).max(0)}
                         </strong>
                         " "
                         {move || t(i18n.get(), "special_int_suffix")}
+                        {move || {
+                            let bonus = int_uses_bonus.get();
+                            (bonus != 0).then(|| {
+                                let base = effects.get().supplementary_items;
+                                let sign = if bonus > 0 { "+" } else { "" };
+                                view! {
+                                    <span class="ml-1.5 text-xs font-medium text-muted">
+                                        {format!("({base} {sign}{bonus})")}
+                                    </span>
+                                }
+                            })
+                        }}
                     </span>
                 </li>
 

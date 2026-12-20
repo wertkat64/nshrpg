@@ -137,6 +137,7 @@ fn combat_reducer_and_derived_snapshot_track_resources_nca_healing_cooldowns_and
             label: "Chidori".to_string(),
             kind: CombatTokenKind::Skill,
             ch_cost: 150,
+            has_ch_cost: true,
             cooldown_spec: chidori_cd,
             duration_spec: DurationSpec::default(),
             ended_at_round: None,
@@ -148,6 +149,7 @@ fn combat_reducer_and_derived_snapshot_track_resources_nca_healing_cooldowns_and
         }]),
         ch_cost: 150,
         extra_ch_cost: 0,
+        has_ch_cost: true,
         damage_taken: 0,
         heal_amount: None,
         cooldown_spec: chidori_cd,
@@ -171,6 +173,7 @@ fn combat_reducer_and_derived_snapshot_track_resources_nca_healing_cooldowns_and
         tokens: None,
         ch_cost: 0,
         extra_ch_cost: 0,
+        has_ch_cost: false,
         damage_taken: 300,
         heal_amount: None,
         cooldown_spec: CooldownSpec::default(),
@@ -206,6 +209,7 @@ fn combat_reducer_and_derived_snapshot_track_resources_nca_healing_cooldowns_and
         tokens: None,
         ch_cost: 0,
         extra_ch_cost: 100,
+        has_ch_cost: true,
         damage_taken: 0,
         heal_amount: Some(500),
         cooldown_spec: CooldownSpec::default(),
@@ -292,6 +296,7 @@ fn simple_action_draft(
         tokens: None,
         ch_cost: 0,
         extra_ch_cost: 0,
+        has_ch_cost: false,
         damage_taken: 0,
         heal_amount: None,
         cooldown_spec: CooldownSpec::default(),
@@ -629,4 +634,184 @@ fn skill_suggestions_wait_for_minimum_three_characters() {
     let hits = search_skill_suggestions("*def", sasuke, None, AppLocale::Es, 8);
     assert!(!hits.is_empty());
     assert!(hits.iter().any(|h| h.label.contains("Defender")));
+}
+
+#[test]
+fn skill_suggestions_find_real_catalog_doton_even_with_punctuation_variants_or_partial_name() {
+    use std::path::PathBuf;
+    use nshrpg::catalog::{CatalogDataset, build_catalog_index};
+
+    let json_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("public/techniques.json");
+    let raw = std::fs::read_to_string(&json_path).expect("read public/techniques.json");
+    let dataset: CatalogDataset = serde_json::from_str(&raw).expect("parse catalog");
+    let idx = build_catalog_index(dataset.techniques);
+
+    let session = make_session();
+    let snap = derive_combat_snapshot(&session);
+    let fighter = snap.combatants_by_id.get("a1").unwrap();
+
+    // Punctuation-free query matches "DOTON: DORO KUI ..."
+    let doro = search_skill_suggestions("doton doro kui", fighter, Some(&idx), AppLocale::Es, 8);
+    assert!(
+        doro.first().is_some_and(|s| s.label.to_uppercase().contains("DORO KUI")),
+        "Expected DORO KUI first, got {:?}",
+        doro.iter().map(|s| &s.label).collect::<Vec<_>>()
+    );
+
+    // Romaji variant matches "DOTON DORYUUHEKI - PARED DE TIERRA"
+    let doryu = search_skill_suggestions("doton doryuheki", fighter, Some(&idx), AppLocale::Es, 8);
+    assert!(
+        doryu.first().is_some_and(|s| s.label.to_uppercase().contains("DORYUUHEKI")),
+        "Expected DORYUUHEKI first, got {:?}",
+        doryu.iter().map(|s| &s.label).collect::<Vec<_>>()
+    );
+
+    // Misremembered second word ("doton chekuidan") still surfaces Doton suggestions instead of empty
+    let partial = search_skill_suggestions("doton chekuidan", fighter, Some(&idx), AppLocale::Es, 8);
+    assert!(!partial.is_empty(), "Expected partial Doton fallback suggestions");
+    assert!(
+        partial.iter().all(|s| s.label.to_uppercase().contains("DOTON")),
+        "Expected Doton suggestions, got {:?}",
+        partial.iter().map(|s| &s.label).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn combat_setup_allows_selecting_any_defender_as_round_one_starter() {
+    let mut setup = create_default_setup_draft();
+    // Defender ("slot-defender-1") has lower VEL (3) than Attacker ("slot-attacker-1", VEL 9),
+    // but when selected as initiator, Defender starts Round 1 first.
+    setup.slots[0].base_vel = 9;
+    setup.slots[1].base_vel = 3;
+    let defender_id = setup.slots[1].id.clone();
+    let attacker_id = setup.slots[0].id.clone();
+    setup.first_turn_initiator_slot_id = Some(defender_id.clone());
+
+    let state = combat_reducer(
+        CombatStateWithUndo::default(),
+        CombatAction::StartCombat { setup },
+    );
+    let session = state.session.expect("session started");
+    assert_eq!(session.round_turn_order, vec![defender_id.clone(), attacker_id]);
+    let snap = derive_combat_snapshot(&session);
+    assert_eq!(snap.active_turn_combatant_id, defender_id);
+}
+
+#[test]
+fn explicit_zero_one_ch_and_int_uses_always_count_even_in_libre_or_nca_while_empty_ch_does_not() {
+    let session = make_session();
+    let mut state = CombatStateWithUndo {
+        session: Some(session),
+        undo_stack: Vec::new(),
+    };
+
+    // 1. Entry with empty CH (has_ch_cost: false, e.g. Recibe daño / custom without CH) -> 0/1 CH stays 2/2
+    let empty_ch = CombatLogEntryDraft {
+        round: None,
+        combatant_id: "a1".to_string(),
+        skill_key: "essential:take-damage".to_string(),
+        skill_name: "Recibe daño".to_string(),
+        tokens: None,
+        ch_cost: 0,
+        extra_ch_cost: 0,
+        has_ch_cost: false,
+        damage_taken: 100,
+        heal_amount: None,
+        cooldown_spec: CooldownSpec::default(),
+        duration_spec: DurationSpec::default(),
+        consumes_action: false,
+        consumes_nca: false,
+        is_anticipation: false,
+        consumes_int_tool: false,
+        is_flee_action: false,
+    };
+    state = combat_reducer(state, CombatAction::AddLogEntry { entry: empty_ch });
+    let snap1 = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap1.combatants_by_id["a1"].zero_one_ch_used, 0);
+    assert_eq!(snap1.combatants_by_id["a1"].zero_one_ch_remaining, 2);
+
+    // 2. Explicit 0 CH in Libre mode (e.g. Defender / Bloqueo or manual "0" CH) -> MUST count as 1/2!
+    let libre_zero_ch = CombatLogEntryDraft {
+        round: None,
+        combatant_id: "a1".to_string(),
+        skill_key: "essential:defend".to_string(),
+        skill_name: "Defender / Bloqueo".to_string(),
+        tokens: None,
+        ch_cost: 0,
+        extra_ch_cost: 0,
+        has_ch_cost: true,
+        damage_taken: 0,
+        heal_amount: None,
+        cooldown_spec: CooldownSpec::default(),
+        duration_spec: DurationSpec::default(),
+        consumes_action: false,
+        consumes_nca: false,
+        is_anticipation: false,
+        consumes_int_tool: false,
+        is_flee_action: false,
+    };
+    state = combat_reducer(state, CombatAction::AddLogEntry { entry: libre_zero_ch });
+    let snap2 = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap2.attacker_team.actions_used, 0);
+    assert_eq!(snap2.combatants_by_id["a1"].zero_one_ch_used, 1);
+    assert_eq!(snap2.combatants_by_id["a1"].zero_one_ch_remaining, 1);
+
+    // 3. 1 CH + INT tool in Libre/NCA mode (e.g. Kibaku Fūda) -> MUST count BOTH 0/1 CH (2/2) AND INT (3/4)!
+    let nca_one_ch_int = CombatLogEntryDraft {
+        round: None,
+        combatant_id: "a1".to_string(),
+        skill_key: "tool-kibaku-fuuda".to_string(),
+        skill_name: "Kibaku Fūda".to_string(),
+        tokens: None,
+        ch_cost: 1,
+        extra_ch_cost: 0,
+        has_ch_cost: true,
+        damage_taken: 0,
+        heal_amount: None,
+        cooldown_spec: CooldownSpec::default(),
+        duration_spec: DurationSpec::default(),
+        consumes_action: false,
+        consumes_nca: true,
+        is_anticipation: false,
+        consumes_int_tool: true,
+        is_flee_action: false,
+    };
+    state = combat_reducer(state, CombatAction::AddLogEntry { entry: nca_one_ch_int });
+    let snap3 = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap3.attacker_team.actions_used, 0);
+    assert_eq!(snap3.combatants_by_id["a1"].zero_one_ch_used, 2);
+    assert_eq!(snap3.combatants_by_id["a1"].zero_one_ch_remaining, 0);
+    assert_eq!(snap3.combatants_by_id["a1"].int_tool_uses_used, 1);
+    assert_eq!(snap3.combatants_by_id["a1"].int_tool_uses_remaining, 3);
+    assert_eq!(snap3.combatants_by_id["a1"].nca_used, 1);
+
+    // 4. Storage round-trip preserves explicit has_ch_cost: true on 0 CH entries
+    let mut mem = MemoryStorage::new();
+    let draft_setup = create_default_setup_draft();
+    save_combat_session_to(state.session.as_ref(), &draft_setup, Some(&mut mem));
+    let loaded = load_combat_session_from(Some(&mut mem));
+    let loaded_sess = loaded.session.expect("loaded session");
+    assert!(!loaded_sess.entries[0].has_ch_cost);
+    assert!(loaded_sess.entries[1].has_ch_cost);
+    assert!(loaded_sess.entries[2].has_ch_cost);
+    let snap_loaded = derive_combat_snapshot(&loaded_sess);
+    assert_eq!(snap_loaded.combatants_by_id["a1"].zero_one_ch_used, 2);
+    assert_eq!(snap_loaded.combatants_by_id["a1"].int_tool_uses_used, 1);
+
+    // 5. Mid-combat INT uses max adjustment updates remaining and supports Undo
+    state = combat_reducer(
+        state,
+        CombatAction::UpdateCombatantIntUsesMax {
+            combatant_id: "a1".to_string(),
+            int_tool_uses_max: 6,
+        },
+    );
+    let snap_inc = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap_inc.combatants_by_id["a1"].roster.int_tool_uses_max, 6);
+    assert_eq!(snap_inc.combatants_by_id["a1"].int_tool_uses_remaining, 5);
+
+    state = combat_reducer(state, CombatAction::Undo);
+    let snap_undo = derive_combat_snapshot(state.session.as_ref().unwrap());
+    assert_eq!(snap_undo.combatants_by_id["a1"].roster.int_tool_uses_max, 4);
+    assert_eq!(snap_undo.combatants_by_id["a1"].int_tool_uses_remaining, 3);
 }

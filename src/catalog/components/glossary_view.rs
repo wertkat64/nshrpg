@@ -4,7 +4,9 @@ use leptos::prelude::*;
 use crate::catalog::components::technique_card::CatalogTechniqueCard;
 use crate::catalog::constants::{CATALOG_AVAILABILITIES, CATALOG_PAGE_SIZE};
 use crate::catalog::loader::{CatalogLoadStatus, use_catalog};
-use crate::catalog::requirements::normalize_search_text;
+use crate::catalog::requirements::{
+    PreparedSearchQuery, score_catalog_names, score_catalog_names_partial,
+};
 use crate::catalog::types::CatalogTechnique;
 use crate::i18n::{
     t, t_args, translate_catalog_availability, translate_technique_category,
@@ -77,49 +79,77 @@ pub fn GlossaryView(
         }
     });
 
-    let filtered = Memo::new(move |_| {
+    let filtered = Memo::new(move |_| -> Vec<usize> {
         let Some(idx) = catalog.index.get() else {
             return Vec::new();
         };
-        let norm_q = normalize_search_text(&search_query.get());
+        let pq = PreparedSearchQuery::new(&search_query.get());
         let vil = village_filter.get();
         let br = branch_filter.get();
         let rk = rank_filter.get();
         let cat = category_filter.get();
         let avail = availability_filter.get();
 
-        idx.techniques
+        let base_indices: Vec<usize> = idx
+            .techniques
             .iter()
-            .filter(|tech| {
+            .enumerate()
+            .filter_map(|(i, tech)| {
                 if !vil.is_empty() && tech.village != vil {
-                    return false;
+                    return None;
                 }
                 if !br.is_empty() && tech.branch != br {
-                    return false;
+                    return None;
                 }
                 if !rk.is_empty() && tech.rank.as_str() != rk {
-                    return false;
+                    return None;
                 }
                 if !cat.is_empty() && tech.category.as_str() != cat {
-                    return false;
+                    return None;
                 }
                 if !avail.is_empty() && tech.availability.as_str() != avail {
-                    return false;
+                    return None;
                 }
-                if !norm_q.is_empty() {
-                    let hay = idx
-                        .search_text_by_id
-                        .get(&tech.id)
-                        .map(|s| s.as_str())
-                        .unwrap_or("");
-                    if !hay.contains(&norm_q) {
-                        return false;
-                    }
-                }
-                true
+                Some(i)
             })
-            .cloned()
-            .collect::<Vec<_>>()
+            .collect();
+
+        if pq.is_empty() {
+            return base_indices;
+        }
+
+        let mut scored: Vec<(f64, usize)> = Vec::new();
+        for &i in &base_indices {
+            let full_score = if let Some(names) = idx.normalized_names.get(i) {
+                score_catalog_names(names, &pq, 0.7)
+            } else {
+                0.0
+            };
+            if full_score > 0.0 {
+                scored.push((full_score, i));
+            }
+        }
+
+        if scored.is_empty() && pq.is_multi_word() {
+            for &i in &base_indices {
+                let p_score = if let Some(names) = idx.normalized_names.get(i) {
+                    score_catalog_names_partial(names, &pq)
+                } else {
+                    0.0
+                };
+                if p_score > 0.0 {
+                    scored.push((p_score, i));
+                }
+            }
+        }
+
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| idx.techniques[a.1].name.cmp(&idx.techniques[b.1].name))
+        });
+
+        scored.into_iter().map(|(_, i)| i).collect()
     });
 
     let reset_filters = move |_| {
@@ -380,7 +410,7 @@ pub fn GlossaryView(
                     <div class="mt-3 border-t border-edge pt-2.5">
                         <span class="text-xs text-muted" data-testid="glossary-results-count">
                             {move || {
-                                let total = filtered.get().len();
+                                let total = filtered.with(Vec::len);
                                 let shown = total.min(visible_limit.get());
                                 t_args(
                                     i18n.get(),
@@ -412,9 +442,10 @@ pub fn GlossaryView(
                     }
                     .into_any(),
                     CatalogLoadStatus::Ready => {
-                        let all = filtered.get();
                         let limit = visible_limit.get();
-                        let total = all.len();
+                        let (total, visible_indices): (usize, Vec<usize>) = filtered.with(|all| {
+                            (all.len(), all.iter().take(limit).copied().collect())
+                        });
                         let shown = total.min(limit);
                         if total == 0 {
                             return view! {
@@ -424,7 +455,13 @@ pub fn GlossaryView(
                             }
                             .into_any();
                         }
-                        let visible: Vec<CatalogTechnique> = all.into_iter().take(limit).collect();
+                        let Some(idx) = catalog.index.get() else {
+                            return view! { <div /> }.into_any();
+                        };
+                        let visible: Vec<CatalogTechnique> = visible_indices
+                            .into_iter()
+                            .filter_map(|i| idx.techniques.get(i).cloned())
+                            .collect();
                         view! {
                             <div class="flex flex-col gap-3">
                                 {visible

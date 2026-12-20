@@ -30,6 +30,8 @@ pub fn CombatView(
     let i18n = use_i18n();
     let file_input_ref: NodeRef<html::Input> = NodeRef::new();
 
+    let has_session = Memo::new(move |_| combat_state.get().session.is_some());
+
     let snapshot_opt = Memo::new(move |_| {
         combat_state
             .get()
@@ -106,7 +108,15 @@ pub fn CombatView(
             />
 
             <div
-                class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-edge bg-panel px-3.5 py-2.5"
+                class=move || {
+                    let loaded = sheet_data.get();
+                    let cfg = sheet_config.get();
+                    if loaded.is_none() || !cfg.enabled {
+                        "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edge/60 bg-panel/60 px-3 py-1.5"
+                    } else {
+                        "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-edge bg-panel px-3.5 py-2"
+                    }
+                }
                 data-testid="ability-sheet-toolbar"
             >
                 {move || {
@@ -192,8 +202,7 @@ pub fn CombatView(
             }>
                 <div class="flex min-w-0 flex-1 flex-col gap-4">
                     {move || {
-                        let st = combat_state.get();
-                        let Some(_session) = st.session else {
+                        if !has_session.get() {
                             return view! {
                                 <CombatSetupPanel
                                     setup_draft=setup_draft
@@ -207,9 +216,9 @@ pub fn CombatView(
                                 />
                             }
                             .into_any();
-                        };
+                        }
 
-                        let Some(snap_init) = snapshot_opt.get() else {
+                        let Some(snap_init) = snapshot_opt.get_untracked() else {
                             return view! { <div /> }.into_any();
                         };
                         let snap_fallback = snap_init.clone();
@@ -240,6 +249,12 @@ pub fn CombatView(
                                 active_turn_combatant_id=Signal::derive(move || snap_sig.get().active_turn_combatant_id)
                                 on_end_sustained_cooldown=Callback::new(move |(entry_id, token_id)| {
                                     on_dispatch.run(CombatAction::EndSustainedCooldown { entry_id, token_id });
+                                })
+                                on_change_int_uses_max=Callback::new(move |(combatant_id, int_tool_uses_max)| {
+                                    on_dispatch.run(CombatAction::UpdateCombatantIntUsesMax {
+                                        combatant_id,
+                                        int_tool_uses_max,
+                                    });
                                 })
                             />
 

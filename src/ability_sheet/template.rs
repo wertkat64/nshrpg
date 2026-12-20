@@ -7,7 +7,10 @@ use crate::ability_sheet::types::{
     AbilityBlock, AbilitySheetData, RenderedAbilityBlock, RenderedAbilityLine, RenderedQuickLine,
     WeaponBaseValues,
 };
-use crate::catalog::requirements::normalize_search_text;
+use crate::catalog::requirements::{
+    PreparedSearchQuery, normalize_search_text, score_normalized_str, score_search_text,
+};
+use crate::combat::constants::MAX_COMBAT_INT_USES;
 use crate::combat::types::{CombatSetupDraft, TeamId};
 use crate::rules::{
     Character, CharacterDraft, CharacterProfile, CharacterTechnique, CustomTechnique, StatsMap,
@@ -149,6 +152,7 @@ pub fn sheet_character_draft(sheet: &AbilitySheetData) -> CharacterDraft {
             specialty: sheet.specialty.trim().to_string(),
             vit_bonus: sheet.vit_bonus,
             ch_bonus: sheet.ch_bonus,
+            int_uses_bonus: 0,
         },
         stats: sheet.default_stats,
         techniques,
@@ -230,7 +234,9 @@ pub fn ensure_character_in_combat_setup(
         slot.max_vit = (calc.derived.vit + vit_bonus).max(1);
         slot.max_ch = (calc.derived.ch + ch_bonus).max(0);
         slot.base_vel = calc.derived.speed;
-        slot.int_tool_uses_max = calc.special_effects.supplementary_items;
+        slot.int_tool_uses_max = (calc.special_effects.supplementary_items
+            + character.profile.int_uses_bonus)
+            .clamp(0, MAX_COMBAT_INT_USES);
         return true;
     }
     false
@@ -955,9 +961,8 @@ pub fn matches_search_query(block: &RenderedAbilityBlock, normalized_terms: &[St
     if normalized_terms.is_empty() {
         return true;
     }
-    normalized_terms
-        .iter()
-        .all(|term| block.search_haystack.contains(term.as_str()))
+    let joined = normalized_terms.join(" ");
+    score_search_text(&block.search_haystack, &joined) > 0.0
 }
 
 pub fn tokenize_search_query(raw_query: &str) -> Vec<String> {
@@ -972,11 +977,14 @@ pub fn filter_abilities<'a>(
     raw_query: &str,
     active_tab_id: &str,
 ) -> (Vec<&'a RenderedAbilityBlock>, bool) {
-    let terms = tokenize_search_query(raw_query);
-    let query_matches: Vec<&RenderedAbilityBlock> = all
-        .iter()
-        .filter(|b| matches_search_query(b, &terms))
-        .collect();
+    let pq = PreparedSearchQuery::new(raw_query);
+    let query_matches: Vec<&RenderedAbilityBlock> = if pq.is_empty() {
+        all.iter().collect()
+    } else {
+        all.iter()
+            .filter(|b| score_normalized_str(&b.search_haystack, &pq, true) > 0.0)
+            .collect()
+    };
 
     if active_tab_id == ALL_TABS_FILTER_ID {
         return (query_matches, false);
@@ -990,7 +998,7 @@ pub fn filter_abilities<'a>(
 
     // When the user actively searches and the current tab has 0 hits while other tabs have hits,
     // fall back to showing all matching results so they never miss a technique mid-combat.
-    if !terms.is_empty() && tab_matches.is_empty() && !query_matches.is_empty() {
+    if !pq.is_empty() && tab_matches.is_empty() && !query_matches.is_empty() {
         return (query_matches, true);
     }
 

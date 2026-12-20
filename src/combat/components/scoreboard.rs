@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use leptos::prelude::*;
 
 use crate::combat::components::active_effects_bar::render_active_effect_status;
+use crate::combat::constants::MAX_COMBAT_INT_USES;
 use crate::combat::types::{
     CombatTokenKind, CombatantStatus, DerivedActiveCooldown, DerivedCombatantState,
     DerivedTrackedUse, DurationKind, TeamId,
@@ -49,6 +50,7 @@ pub fn CombatScoreboard(
     combatants: Signal<Vec<DerivedCombatantState>>,
     active_turn_combatant_id: Signal<String>,
     on_end_sustained_cooldown: Callback<(String, Option<String>)>,
+    on_change_int_uses_max: Callback<(String, i32)>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let expanded_ids: RwSignal<HashSet<String>> = RwSignal::new(HashSet::new());
@@ -116,6 +118,8 @@ pub fn CombatScoreboard(
         let body_tid = format!("combat-accordion-body-{cid}");
         let sum_vit_tid = format!("combat-summary-vit-{cid}");
         let sum_ch_tid = format!("combat-summary-ch-{cid}");
+        let sum_zo_tid = format!("combat-summary-zero-one-ch-{cid}");
+        let sum_int_tid = format!("combat-summary-int-{cid}");
         let vit_tid = format!("combat-vit-{cid}");
         let ch_tid = format!("combat-ch-{cid}");
         let extra_tid = format!("combat-extra-ch-{cid}");
@@ -182,6 +186,36 @@ pub fn CombatScoreboard(
                                 }
                             )}
                         </span>
+                        {(c.zero_one_ch_used > 0).then(|| {
+                            let zo_cls = if c.zero_one_ch_remaining == 0 {
+                                "rounded-full border border-warn/50 bg-warn/15 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-warn"
+                            } else {
+                                "rounded-full border border-sky-400/40 bg-sky-500/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-sky-200"
+                            };
+                            view! {
+                                <span class=zo_cls data-testid=sum_zo_tid>
+                                    {t_args(loc, "combat_zero_one_ch_label", &[
+                                        ("remaining", c.zero_one_ch_remaining.to_string()),
+                                        ("max", c.zero_one_ch_max.to_string()),
+                                    ])}
+                                </span>
+                            }
+                        })}
+                        {(c.int_tool_uses_used > 0).then(|| {
+                            let int_cls = if c.int_tool_uses_remaining == 0 {
+                                "rounded-full border border-warn/50 bg-warn/15 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-warn"
+                            } else {
+                                "rounded-full border border-edge bg-panel-soft px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted"
+                            };
+                            view! {
+                                <span class=int_cls data-testid=sum_int_tid>
+                                    {t_args(loc, "combat_int_tools_label", &[
+                                        ("remaining", c.int_tool_uses_remaining.to_string()),
+                                        ("max", c.roster.int_tool_uses_max.to_string()),
+                                    ])}
+                                </span>
+                            }
+                        })}
                         {(c.nca_used > 0).then(|| view! {
                             <span class="rounded-full bg-purple-500/20 px-2 py-0.5 text-[11px] font-semibold text-purple-300">
                                 {t_args(loc, "combat_nca_short_used", &[
@@ -214,6 +248,11 @@ pub fn CombatScoreboard(
 
                 {is_expanded.then(|| {
                     let c_id_for_cd = cid.clone();
+                    let cid_int_dec = cid.clone();
+                    let cid_int_inc = cid.clone();
+                    let int_dec_tid = format!("combat-int-dec-{cid}");
+                    let int_inc_tid = format!("combat-int-inc-{cid}");
+                    let cur_int_max = c.roster.int_tool_uses_max;
                     view! {
                         <div
                             class="flex flex-col gap-3 border-t border-edge px-3.5 py-3"
@@ -294,7 +333,11 @@ pub fn CombatScoreboard(
                                     {t_args(loc, "combat_vel_badge", &[("vel", c.roster.base_vel.to_string())])}
                                 </span>
                                 <span
-                                    class="rounded-md border border-edge bg-panel-soft px-2 py-0.5 tabular-nums text-muted"
+                                    class=if c.zero_one_ch_remaining == 0 {
+                                        "rounded-md border border-warn/50 bg-warn/10 px-2 py-0.5 tabular-nums text-warn"
+                                    } else {
+                                        "rounded-md border border-edge bg-panel-soft px-2 py-0.5 tabular-nums text-muted"
+                                    }
                                     data-testid=zo_tid
                                 >
                                     {t_args(loc, "combat_zero_one_ch_label", &[
@@ -316,13 +359,43 @@ pub fn CombatScoreboard(
                                     ])}
                                 </span>
                                 <span
-                                    class="rounded-md border border-edge bg-panel-soft px-2 py-0.5 tabular-nums text-muted"
+                                    class={if c.int_tool_uses_remaining == 0 && c.roster.int_tool_uses_max > 0 {
+                                        "inline-flex items-center gap-1 rounded-md border border-warn/50 bg-warn/10 px-2 py-0.5 tabular-nums text-warn"
+                                    } else {
+                                        "inline-flex items-center gap-1 rounded-md border border-edge bg-panel-soft px-2 py-0.5 tabular-nums text-muted"
+                                    }}
                                     data-testid=int_tid
                                 >
-                                    {t_args(loc, "combat_int_tools_label", &[
-                                        ("remaining", c.int_tool_uses_remaining.to_string()),
-                                        ("max", c.roster.int_tool_uses_max.to_string()),
-                                    ])}
+                                    <span>
+                                        {t_args(loc, "combat_int_tools_label", &[
+                                            ("remaining", c.int_tool_uses_remaining.to_string()),
+                                            ("max", c.roster.int_tool_uses_max.to_string()),
+                                        ])}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        class="cursor-pointer rounded border border-edge bg-panel px-1.5 text-[11px] font-bold leading-4 text-ink transition hover:border-accent disabled:cursor-not-allowed disabled:opacity-35"
+                                        aria-label=t(loc, "combat_int_dec_aria")
+                                        data-testid=int_dec_tid
+                                        disabled={cur_int_max <= 0}
+                                        on:click=move |_| {
+                                            on_change_int_uses_max.run((cid_int_dec.clone(), (cur_int_max - 1).max(0)));
+                                        }
+                                    >
+                                        "−"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="cursor-pointer rounded border border-edge bg-panel px-1.5 text-[11px] font-bold leading-4 text-ink transition hover:border-accent disabled:cursor-not-allowed disabled:opacity-35"
+                                        aria-label=t(loc, "combat_int_inc_aria")
+                                        data-testid=int_inc_tid
+                                        disabled={cur_int_max >= MAX_COMBAT_INT_USES}
+                                        on:click=move |_| {
+                                            on_change_int_uses_max.run((cid_int_inc.clone(), (cur_int_max + 1).min(MAX_COMBAT_INT_USES)));
+                                        }
+                                    >
+                                        "+"
+                                    </button>
                                 </span>
                             </div>
 

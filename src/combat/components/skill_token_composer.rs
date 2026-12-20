@@ -52,6 +52,7 @@ pub fn defaults_to_token(defaults: &InferredSkillDefaults) -> CombatLogToken {
         label: defaults.skill_name.clone(),
         kind: defaults.token_kind,
         ch_cost: defaults.ch_cost,
+        has_ch_cost: defaults.has_ch_cost,
         cooldown_spec: cooldown_preset(defaults.cooldown_preset_key),
         duration_spec: defaults.duration_spec,
         ended_at_round: None,
@@ -79,6 +80,7 @@ pub fn create_custom_token(raw_text: &str) -> CombatLogToken {
         label: cleaned,
         kind: CombatTokenKind::Custom,
         ch_cost: 0,
+        has_ch_cost: false,
         cooldown_spec: cooldown_preset(CooldownPresetKey::None),
         duration_spec: DurationSpec::default(),
         ended_at_round: None,
@@ -177,42 +179,64 @@ pub fn SkillTokenComposer(
         }
     };
 
+    let commit_custom_text = move |raw: &str| {
+        let tok = create_custom_token(raw);
+        if tok.label.is_empty() {
+            return;
+        }
+        on_add_token.run((tok, None));
+        on_query_change.run(String::new());
+        highlighted_idx.set(0);
+        open_popover.set(None);
+        if let Some(el) = input_ref.get() {
+            let _ = el.focus();
+        }
+    };
+
     let handle_keydown = move |ev: web_sys::KeyboardEvent| {
         let list = suggestions.get_untracked();
-        let safe_idx = if list.is_empty() {
+        let q = query.get_untracked();
+        let cleaned = clean_skill_query(&q).to_string();
+        let has_enough_chars = cleaned.chars().count() >= MIN_SKILL_SUGGESTION_QUERY_CHARS;
+        let norm_cleaned = normalize_search_text(&cleaned);
+        let has_exact_match = list
+            .iter()
+            .any(|s| normalize_search_text(&s.label) == norm_cleaned);
+        let has_custom_option = has_enough_chars && !cleaned.is_empty() && !has_exact_match;
+        let total_options = list.len() + usize::from(has_custom_option);
+        let safe_idx = if total_options == 0 {
             0
         } else {
-            highlighted_idx.get_untracked().min(list.len() - 1)
+            highlighted_idx.get_untracked().min(total_options - 1)
         };
 
         match ev.key().as_str() {
-            "ArrowDown" if !list.is_empty() => {
+            "ArrowDown" if total_options > 0 => {
                 ev.prevent_default();
-                highlighted_idx.set((safe_idx + 1) % list.len());
+                highlighted_idx.set((safe_idx + 1) % total_options);
             }
-            "ArrowUp" if !list.is_empty() => {
+            "ArrowUp" if total_options > 0 => {
                 ev.prevent_default();
-                highlighted_idx.set((safe_idx + list.len() - 1) % list.len());
+                highlighted_idx.set((safe_idx + total_options - 1) % total_options);
             }
             "Tab" => {
-                let q = query.get_untracked();
-                if !q.trim().is_empty()
-                    && let Some(top) = list.get(safe_idx).cloned()
-                {
-                    ev.prevent_default();
-                    commit_suggestion(top);
+                if !cleaned.is_empty() {
+                    if let Some(top) = list.get(safe_idx).cloned() {
+                        ev.prevent_default();
+                        commit_suggestion(top);
+                    } else if has_custom_option || list.is_empty() {
+                        ev.prevent_default();
+                        commit_custom_text(&cleaned);
+                    }
                 }
             }
             "Enter" => {
                 ev.prevent_default();
-                let q = query.get_untracked();
-                let cleaned = q
-                    .trim_start_matches(|c: char| c.is_whitespace() || c == '*' || c == '+')
-                    .trim()
-                    .to_string();
                 let pending = if !cleaned.is_empty() {
-                    let norm = normalize_search_text(&cleaned);
-                    if let Some(exact) = list.iter().find(|s| normalize_search_text(&s.label) == norm) {
+                    if let Some(exact) = list
+                        .iter()
+                        .find(|s| normalize_search_text(&s.label) == norm_cleaned)
+                    {
                         Some(defaults_to_token(&exact.defaults))
                     } else {
                         Some(create_custom_token(&cleaned))
@@ -281,12 +305,29 @@ pub fn SkillTokenComposer(
             }}
 
             {move || {
+                if !is_focused.get() {
+                    return None;
+                }
+                let raw_q = query.get();
+                let cleaned = clean_skill_query(&raw_q).to_string();
+                if cleaned.chars().count() < MIN_SKILL_SUGGESTION_QUERY_CHARS {
+                    return None;
+                }
                 let list = suggestions.get();
-                if !is_focused.get() || list.is_empty() {
+                let norm_cleaned = normalize_search_text(&cleaned);
+                let has_exact_match = list
+                    .iter()
+                    .any(|s| normalize_search_text(&s.label) == norm_cleaned);
+                let show_custom = !cleaned.is_empty() && !has_exact_match;
+                if list.is_empty() && !show_custom {
                     return None;
                 }
                 let loc = i18n.get();
-                let safe_idx = highlighted_idx.get().min(list.len().saturating_sub(1));
+                let total_options = list.len() + usize::from(show_custom);
+                let safe_idx = highlighted_idx.get().min(total_options.saturating_sub(1));
+                let custom_idx = list.len();
+                let custom_is_hl = show_custom && safe_idx == custom_idx;
+                let cleaned_for_click = cleaned.clone();
                 Some(view! {
                     <div
                         class="absolute bottom-full left-0 right-0 z-30 mb-1.5 flex max-h-64 flex-col overflow-y-auto rounded-xl border border-edge bg-panel shadow-2xl"
@@ -332,6 +373,43 @@ pub fn SkillTokenComposer(
                                 }
                             })
                             .collect_view()}
+
+                        {show_custom.then(|| {
+                            let label_text = t_args(
+                                loc,
+                                "combat_composer_add_custom_option",
+                                &[("name", cleaned.clone())],
+                            );
+                            view! {
+                                <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected=custom_is_hl.to_string()
+                                    class=if custom_is_hl {
+                                        "flex w-full cursor-pointer items-center justify-between gap-2 border-t border-edge/60 bg-accent-soft px-3 py-2 text-left text-xs text-ink"
+                                    } else {
+                                        "flex w-full cursor-pointer items-center justify-between gap-2 border-t border-edge/60 px-3 py-2 text-left text-xs text-muted hover:bg-panel-soft hover:text-ink"
+                                    }
+                                    data-testid="combat-form-pick-custom"
+                                    on:mousedown=move |ev| {
+                                        ev.prevent_default();
+                                        commit_custom_text(&cleaned_for_click);
+                                    }
+                                >
+                                    <span class="truncate font-semibold">{label_text}</span>
+                                    <span class="flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
+                                        <span class="rounded bg-panel-soft px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+                                            {t(loc, "combat_source_custom")}
+                                        </span>
+                                        {custom_is_hl.then(|| view! {
+                                            <kbd class="rounded border border-edge bg-panel px-1 py-0.5 font-mono text-[10px] text-ink">
+                                                "Tab"
+                                            </kbd>
+                                        })}
+                                    </span>
+                                </button>
+                            }
+                        })}
                     </div>
                 })
             }}

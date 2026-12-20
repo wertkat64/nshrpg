@@ -99,3 +99,99 @@ fn catalog_parser_parses_all_five_committed_fixtures() {
     stats.set(StatKey::NIN, 5.0);
     let _eval = evaluate_catalog_requirements(&suiton.techniques[0].requirements, stats);
 }
+
+#[test]
+fn forgiving_search_handles_punctuation_romaji_typos_and_partial_fallback() {
+    use nshrpg::catalog::{normalize_search_text, score_search_partial, score_search_text};
+
+    // Punctuation stripping: colons, commas, hyphens do not break matching
+    let doro_kui = normalize_search_text("DOTON: DORO KUI - ELEMENTO TIERRA: TIERRA DEVORADORA");
+    assert!(score_search_text(&doro_kui, &normalize_search_text("doton doro kui")) >= 80.0);
+
+    let suikoudan = normalize_search_text("SUITON, SUIKOUDAN NO JUTSU - ELEMENTO AGUA, BALA TIBURÓN DE AGUA");
+    assert!(score_search_text(&suikoudan, &normalize_search_text("suiton suikoudan")) >= 80.0);
+
+    // Romaji long-vowel folding (suikodan -> suikoudan, doryuheki -> doryuuheki)
+    assert!(score_search_text(&suikoudan, &normalize_search_text("suiton suikodan")) > 50.0);
+
+    let doryuuheki = normalize_search_text("DOTON DORYUUHEKI - PARED DE TIERRA");
+    assert!(score_search_text(&doryuuheki, &normalize_search_text("doton doryuheki")) > 50.0);
+
+    // Non-contiguous multi-word matching
+    assert!(score_search_text(&doryuuheki, &normalize_search_text("doton pared")) > 50.0);
+
+    // Typo tolerance (1-2 edits on longer words)
+    assert!(score_search_text(&doryuuheki, &normalize_search_text("doton doryueki")) > 40.0);
+
+    // Compound words without space
+    let kage_bunshin = normalize_search_text("DOTON, KAGE BUNSHIN - ELEMENTO TIERRA, CLON DE SOMBRA");
+    assert!(score_search_text(&kage_bunshin, &normalize_search_text("kagebunshin")) > 40.0);
+
+    // Partial multi-word fallback when one word is misremembered (e.g. "doton chekuidan")
+    assert_eq!(
+        score_search_text(&doro_kui, &normalize_search_text("doton chekuidan")),
+        0.0
+    );
+    assert!(score_search_partial(&doro_kui, &normalize_search_text("doton chekuidan")) > 0.0);
+    assert_eq!(
+        score_search_partial(&suikoudan, &normalize_search_text("doton chekuidan")),
+        0.0
+    );
+}
+
+#[test]
+fn indexed_catalog_search_is_fast_across_full_official_catalog() {
+    use std::time::Instant;
+    use nshrpg::catalog::{PreparedSearchQuery, score_catalog_names, score_catalog_names_partial};
+
+    let json_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("public/techniques.json");
+    let raw = std::fs::read_to_string(&json_path).expect("read public/techniques.json");
+    let dataset: CatalogDataset =
+        serde_json::from_str(&raw).expect("deserialize public/techniques.json");
+    let index = build_catalog_index(dataset.techniques);
+
+    let queries = [
+        "dot",
+        "doton doro kui",
+        "doton doryueki",
+        "doton chekuidan",
+        "kagebunshin",
+        "zzzzxxxx",
+    ];
+
+    let start = Instant::now();
+    for q in queries {
+        let pq = PreparedSearchQuery::new(q);
+        let mut hits = 0usize;
+        for names in &index.normalized_names {
+            if score_catalog_names(names, &pq, 0.6) > 0.0 {
+                hits += 1;
+            }
+        }
+        if hits < 3 && pq.is_multi_word() {
+            for names in &index.normalized_names {
+                if score_catalog_names_partial(names, &pq) > 0.0 {
+                    hits += 1;
+                }
+            }
+        }
+        if q != "zzzzxxxx" {
+            assert!(hits > 0, "Expected matches for query '{q}'");
+        } else {
+            assert_eq!(hits, 0, "Expected no matches for nonsense query");
+        }
+    }
+    let elapsed = start.elapsed();
+    let per_query_ms = elapsed.as_secs_f64() * 1000.0 / queries.len() as f64;
+    eprintln!(
+        "[bench] 6 full-catalog queries over {} techniques took {:.2}ms total ({:.2}ms/query)",
+        index.techniques.len(),
+        elapsed.as_secs_f64() * 1000.0,
+        per_query_ms
+    );
+    assert!(
+        per_query_ms < 50.0,
+        "Expected <50ms/query even in debug builds, got {:.2}ms/query",
+        per_query_ms
+    );
+}

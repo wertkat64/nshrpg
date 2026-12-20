@@ -14,8 +14,8 @@ use crate::characters::{
     load_characters, slugify_filename, upsert_character,
 };
 use crate::combat::{
-    CombatAction, CombatSetupDraft, CombatStateWithUndo, CombatView, combat_reducer,
-    load_combat_session, save_combat_session,
+    CombatAction, CombatSetupDraft, CombatStateWithUndo, CombatView, MAX_COMBAT_INT_USES,
+    combat_reducer, load_combat_session, save_combat_session,
 };
 use crate::i18n::{
     AppLocale, get_localized_markdown_template, get_markdown_labels, provide_i18n, t, t_args,
@@ -274,9 +274,11 @@ pub fn App() -> impl IntoView {
             let calc = calculate_character_stats(ch.stats);
             let target_vit = (calc.derived.vit + ch.profile.vit_bonus).max(1);
             let target_ch = (calc.derived.ch + ch.profile.ch_bonus).max(0);
+            let target_int = (calc.special_effects.supplementary_items + ch.profile.int_uses_bonus)
+                .clamp(0, MAX_COMBAT_INT_USES);
             combat_setup_draft.update(|setup| {
                 added_to_combat = ensure_character_in_combat_setup(setup, &ch, &sheet);
-                // Keep already-linked combat setup slot's VIT/CH synced when bonuses change
+                // Keep already-linked combat setup slot's VIT/CH/INT synced when bonuses change
                 if !added_to_combat
                     && let Some(slot) = setup
                         .slots
@@ -285,6 +287,7 @@ pub fn App() -> impl IntoView {
                 {
                     slot.max_vit = target_vit;
                     slot.max_ch = target_ch;
+                    slot.int_tool_uses_max = target_int;
                 }
             });
             if was_created_or_updated || added_to_combat {
@@ -320,7 +323,9 @@ pub fn App() -> impl IntoView {
                 slot.max_vit = (calc.derived.vit + character.profile.vit_bonus).max(1);
                 slot.max_ch = (calc.derived.ch + character.profile.ch_bonus).max(0);
                 slot.base_vel = calc.derived.speed;
-                slot.int_tool_uses_max = calc.special_effects.supplementary_items;
+                slot.int_tool_uses_max = (calc.special_effects.supplementary_items
+                    + character.profile.int_uses_bonus)
+                    .clamp(0, MAX_COMBAT_INT_USES);
             }
         });
         active_tab.set(ActiveTab::Combat);

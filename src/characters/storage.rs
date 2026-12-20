@@ -115,14 +115,26 @@ fn migrate_ninja_rank(raw: &str) -> String {
 
 const MIN_DERIVED_BONUS: i32 = -5_000;
 const MAX_DERIVED_BONUS: i32 = 50_000;
+const MIN_INT_USES_BONUS: i32 = -20;
+const MAX_INT_USES_BONUS: i32 = 20;
 
 fn clamp_derived_bonus(val: i32) -> i32 {
     val.clamp(MIN_DERIVED_BONUS, MAX_DERIVED_BONUS)
 }
 
+fn clamp_int_uses_bonus(val: i32) -> i32 {
+    val.clamp(MIN_INT_USES_BONUS, MAX_INT_USES_BONUS)
+}
+
 fn sanitize_bonus_value(val: Option<&Value>) -> i32 {
     val.and_then(|v| v.as_i64())
         .map(|n| clamp_derived_bonus(n.clamp(MIN_DERIVED_BONUS as i64, MAX_DERIVED_BONUS as i64) as i32))
+        .unwrap_or(0)
+}
+
+fn sanitize_int_uses_bonus_value(val: Option<&Value>) -> i32 {
+    val.and_then(|v| v.as_i64())
+        .map(|n| clamp_int_uses_bonus(n.clamp(MIN_INT_USES_BONUS as i64, MAX_INT_USES_BONUS as i64) as i32))
         .unwrap_or(0)
 }
 
@@ -136,6 +148,7 @@ fn sanitize_profile_value(raw: Option<&Value>) -> CharacterProfile {
         specialty: sanitize_string(obj.and_then(|o| o.get("specialty")), MAX_TEXT_FIELD_LENGTH),
         vit_bonus: sanitize_bonus_value(obj.and_then(|o| o.get("vitBonus"))),
         ch_bonus: sanitize_bonus_value(obj.and_then(|o| o.get("chBonus"))),
+        int_uses_bonus: sanitize_int_uses_bonus_value(obj.and_then(|o| o.get("intUsesBonus"))),
     }
 }
 
@@ -148,6 +161,7 @@ fn sanitize_profile(profile: &CharacterProfile) -> CharacterProfile {
         specialty: truncate_chars(profile.specialty.trim(), MAX_TEXT_FIELD_LENGTH),
         vit_bonus: clamp_derived_bonus(profile.vit_bonus),
         ch_bonus: clamp_derived_bonus(profile.ch_bonus),
+        int_uses_bonus: clamp_int_uses_bonus(profile.int_uses_bonus),
     }
 }
 

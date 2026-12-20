@@ -122,6 +122,7 @@ pub fn CharacterEditorView(
                 stats=Signal::derive(move || draft.get().stats)
                 vit_bonus=Signal::derive(move || draft.get().profile.vit_bonus)
                 ch_bonus=Signal::derive(move || draft.get().profile.ch_bonus)
+                int_uses_bonus=Signal::derive(move || draft.get().profile.int_uses_bonus)
                 on_change=handle_stats_change
             />
 

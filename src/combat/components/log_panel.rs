@@ -68,6 +68,7 @@ struct DragIndicator {
 
 struct TokenSummary {
     ch_sum: i32,
+    has_ch_cost: bool,
     consumes_action: bool,
     consumes_nca: bool,
     is_anticipation: bool,
@@ -76,12 +77,16 @@ struct TokenSummary {
 
 fn summarize_tokens(tokens: &[CombatLogToken]) -> TokenSummary {
     let mut ch_sum = 0;
+    let mut has_ch_cost = false;
     let mut consumes_action = false;
     let mut consumes_nca = false;
     let mut is_anticipation = false;
     let mut consumes_int_tool = false;
     for tok in tokens {
-        ch_sum += tok.ch_cost;
+        if tok.has_ch_cost || tok.ch_cost > 0 {
+            has_ch_cost = true;
+            ch_sum += tok.ch_cost;
+        }
         if tok.consumes_action {
             consumes_action = true;
         }
@@ -97,6 +102,7 @@ fn summarize_tokens(tokens: &[CombatLogToken]) -> TokenSummary {
     }
     TokenSummary {
         ch_sum,
+        has_ch_cost,
         consumes_action,
         consumes_nca,
         is_anticipation: is_anticipation && consumes_action,
@@ -110,6 +116,7 @@ fn entry_to_tokens(entry: &CombatLogEntry) -> Vec<CombatLogToken> {
     {
         return tokens.clone();
     }
+    let total_ch = entry.ch_cost + entry.extra_ch_cost;
     vec![CombatLogToken {
         id: create_ui_token_id(),
         skill_key: entry.skill_key.clone(),
@@ -119,7 +126,8 @@ fn entry_to_tokens(entry: &CombatLogEntry) -> Vec<CombatLogToken> {
         } else {
             CombatTokenKind::Skill
         },
-        ch_cost: entry.ch_cost + entry.extra_ch_cost,
+        ch_cost: total_ch,
+        has_ch_cost: entry.has_ch_cost || total_ch > 0,
         cooldown_spec: entry.cooldown_spec,
         duration_spec: entry.duration_spec,
         ended_at_round: entry.ended_at_round,
@@ -137,6 +145,7 @@ fn build_payload_from_tokens(
     combatant: &DerivedCombatantState,
     tokens: Vec<CombatLogToken>,
     total_ch: i32,
+    has_ch_cost: bool,
     damage_taken: i32,
     heal_amount: i32,
     consumes_action: bool,
@@ -179,6 +188,7 @@ fn build_payload_from_tokens(
         tokens: Some(tokens),
         ch_cost,
         extra_ch_cost,
+        has_ch_cost: has_ch_cost || (ch_cost + extra_ch_cost) > 0,
         damage_taken,
         heal_amount: (heal_amount > 0).then_some(heal_amount),
         cooldown_spec: primary_cd,
@@ -200,6 +210,7 @@ fn collect_warnings(
     round: i32,
     tokens: &[CombatLogToken],
     ch_number: i32,
+    has_ch_cost: bool,
     consumes_action: bool,
     consumes_nca: bool,
     consumes_int_tool: bool,
@@ -265,13 +276,12 @@ fn collect_warnings(
         }
     }
 
-    if is_add_mode && consumes_action {
-        if snapshot.team(combatant.roster.team).actions_remaining <= 0 {
-            add_warn(t(locale, "combat_warn_no_team_actions"));
-        }
-        if ch_number <= 1 && combatant.zero_one_ch_remaining <= 0 {
-            add_warn(t(locale, "combat_warn_no_zero_one_ch"));
-        }
+    if is_add_mode && consumes_action && snapshot.team(combatant.roster.team).actions_remaining <= 0
+    {
+        add_warn(t(locale, "combat_warn_no_team_actions"));
+    }
+    if is_add_mode && has_ch_cost && ch_number <= 1 && combatant.zero_one_ch_remaining <= 0 {
+        add_warn(t(locale, "combat_warn_no_zero_one_ch"));
     }
     if is_add_mode && consumes_nca && combatant.nca_remaining <= 0 {
         add_warn(t(locale, "combat_warn_no_nca_quota"));
@@ -290,6 +300,18 @@ fn parse_non_neg(raw: &str) -> i32 {
         .filter(|v| v.is_finite())
         .map(|v| (v.round() as i32).max(0))
         .unwrap_or(0)
+}
+
+fn parse_optional_non_neg(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| (v.round() as i32).max(0))
 }
 
 #[component]
@@ -372,11 +394,13 @@ pub fn CombatLogPanel(
             return;
         }
         let sum = summarize_tokens(&final_tokens);
-        let total_ch = d
-            .ch_manual_override
-            .as_deref()
-            .map(parse_non_neg)
-            .unwrap_or(sum.ch_sum);
+        let (total_ch, has_ch_cost) = match d.ch_manual_override.as_deref() {
+            Some(raw) => match parse_optional_non_neg(raw) {
+                Some(v) => (v, true),
+                None => (0, false),
+            },
+            None => (sum.ch_sum, sum.has_ch_cost),
+        };
         let dmg = parse_non_neg(&d.damage_input);
         let heal = parse_non_neg(&d.heal_input);
         let consumes_action = d.consumes_action_override.unwrap_or(sum.consumes_action);
@@ -395,6 +419,7 @@ pub fn CombatLogPanel(
             &combatant,
             final_tokens,
             total_ch,
+            has_ch_cost,
             dmg,
             heal,
             consumes_action,
@@ -414,13 +439,18 @@ pub fn CombatLogPanel(
         let fighter = snap.combatants_by_id.get(&entry.combatant_id);
         let total_ch = entry.ch_cost + entry.extra_ch_cost;
         let available_extra = fighter.map(|f| f.extra_ch_remaining).unwrap_or(0) + entry.extra_ch_cost;
+        let ch_input = if entry.has_ch_cost || total_ch > 0 {
+            total_ch.to_string()
+        } else {
+            String::new()
+        };
         edit_query.set(String::new());
         edit_row.set(Some(EditRowState {
             entry_id: entry.id.clone(),
             combatant_id: entry.combatant_id.clone(),
             round: entry.round,
             tokens: entry_to_tokens(entry),
-            ch_input: total_ch.to_string(),
+            ch_input,
             damage_input: entry.damage_taken.to_string(),
             heal_input: entry.heal_amount.unwrap_or(0).to_string(),
             consumes_action: entry.consumes_action,
@@ -455,7 +485,10 @@ pub fn CombatLogPanel(
         if final_tokens.is_empty() {
             return;
         }
-        let total_ch = parse_non_neg(&er.ch_input);
+        let (total_ch, has_ch_cost) = match parse_optional_non_neg(&er.ch_input) {
+            Some(v) => (v, true),
+            None => (0, false),
+        };
         let dmg = parse_non_neg(&er.damage_input);
         let heal = parse_non_neg(&er.heal_input);
         let orig_list = entries.get_untracked();
@@ -472,6 +505,7 @@ pub fn CombatLogPanel(
             combatant,
             final_tokens,
             total_ch,
+            has_ch_cost,
             dmg,
             heal,
             er.consumes_action,
@@ -497,6 +531,7 @@ pub fn CombatLogPanel(
                 tokens: entry.tokens,
                 ch_cost: entry.ch_cost,
                 extra_ch_cost: entry.extra_ch_cost,
+                has_ch_cost: entry.has_ch_cost,
                 damage_taken: entry.damage_taken,
                 heal_amount: entry.heal_amount,
                 cooldown_spec: entry.cooldown_spec,
@@ -521,6 +556,7 @@ pub fn CombatLogPanel(
                 tokens: entry.tokens,
                 ch_cost: entry.ch_cost,
                 extra_ch_cost: entry.extra_ch_cost,
+                has_ch_cost: entry.has_ch_cost,
                 damage_taken: entry.damage_taken,
                 heal_amount: entry.heal_amount,
                 cooldown_spec: entry.cooldown_spec,
@@ -623,6 +659,9 @@ pub fn CombatLogPanel(
                                             role="group"
                                             aria-label=t(loc, "combat_form_player_label")
                                         >
+                                            <span class="mr-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                                                {t(loc, "combat_form_player_label")}
+                                            </span>
                                             {snap.combatants.iter().map(|c| {
                                                 let selected = c.roster.id == dc.roster.id;
                                                 let cid = c.roster.id.clone();
@@ -676,55 +715,69 @@ pub fn CombatLogPanel(
                                 </label>
                             </div>
 
-                            <SkillTokenComposer
-                                combatant=dc_sig
-                                catalog_index=catalog.index.into()
-                                tokens=Signal::derive(move || draft.get().tokens)
-                                query=draft_query.into()
-                                on_query_change=Callback::new(move |next: String| {
-                                    draft_query.set(next);
-                                })
-                                on_add_token=Callback::new(move |(tok, defs): (CombatLogToken, Option<InferredSkillDefaults>)| {
-                                    draft.update(|st| {
-                                        st.tokens.push(tok);
-                                        if let Some(df) = defs {
-                                            if df.is_healing_skill {
-                                                st.show_details = true;
-                                            }
-                                            if st.heal_input.is_empty()
-                                                && let Some(h) = df.suggested_heal_amount
-                                                && h > 0
-                                            {
-                                                st.heal_input = h.to_string();
-                                            }
-                                        }
-                                    });
-                                })
-                                on_remove_token=Callback::new(move |tid: String| {
-                                    draft.update(|st| st.tokens.retain(|t| t.id != tid));
-                                })
-                                on_change_token_cooldown=Callback::new(move |(tid, key): (String, CooldownPresetKey)| {
-                                    draft.update(|st| {
-                                        for tok in &mut st.tokens {
-                                            if tok.id == tid {
-                                                tok.cooldown_spec = cooldown_preset(key);
-                                            }
-                                        }
-                                    });
-                                })
-                                on_change_token_duration=Callback::new(move |(tid, spec): (String, DurationSpec)| {
-                                    draft.update(|st| {
-                                        for tok in &mut st.tokens {
-                                            if tok.id == tid {
-                                                tok.duration_spec = spec;
-                                            }
-                                        }
-                                    });
-                                })
-                                on_submit_immediate=Callback::new(move |pending: Option<CombatLogToken>| {
-                                    submit_draft(Some(pending));
-                                })
-                            />
+                            <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
+                                <div class="min-w-0 flex-1">
+                                    <SkillTokenComposer
+                                        combatant=dc_sig
+                                        catalog_index=catalog.index.into()
+                                        tokens=Signal::derive(move || draft.get().tokens)
+                                        query=draft_query.into()
+                                        on_query_change=Callback::new(move |next: String| {
+                                            draft_query.set(next);
+                                        })
+                                        on_add_token=Callback::new(move |(tok, defs): (CombatLogToken, Option<InferredSkillDefaults>)| {
+                                            draft.update(|st| {
+                                                st.tokens.push(tok);
+                                                if let Some(df) = defs {
+                                                    if df.is_healing_skill {
+                                                        st.show_details = true;
+                                                    }
+                                                    if st.heal_input.is_empty()
+                                                        && let Some(h) = df.suggested_heal_amount
+                                                        && h > 0
+                                                    {
+                                                        st.heal_input = h.to_string();
+                                                    }
+                                                }
+                                            });
+                                        })
+                                        on_remove_token=Callback::new(move |tid: String| {
+                                            draft.update(|st| st.tokens.retain(|t| t.id != tid));
+                                        })
+                                        on_change_token_cooldown=Callback::new(move |(tid, key): (String, CooldownPresetKey)| {
+                                            draft.update(|st| {
+                                                for tok in &mut st.tokens {
+                                                    if tok.id == tid {
+                                                        tok.cooldown_spec = cooldown_preset(key);
+                                                    }
+                                                }
+                                            });
+                                        })
+                                        on_change_token_duration=Callback::new(move |(tid, spec): (String, DurationSpec)| {
+                                            draft.update(|st| {
+                                                for tok in &mut st.tokens {
+                                                    if tok.id == tid {
+                                                        tok.duration_spec = spec;
+                                                    }
+                                                }
+                                            });
+                                        })
+                                        on_submit_immediate=Callback::new(move |pending: Option<CombatLogToken>| {
+                                            submit_draft(Some(pending));
+                                        })
+                                    />
+                                </div>
+
+                                <button
+                                    type="button"
+                                    class="shrink-0 cursor-pointer rounded-lg border border-accent bg-accent px-4 py-2.5 text-xs font-bold text-bg transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+                                    data-testid="combat-form-submit"
+                                    disabled=move || draft.get().tokens.is_empty() && draft_query.get().trim().is_empty()
+                                    on:click=move |_| submit_draft(None)
+                                >
+                                    {move || t(i18n.get(), "combat_form_submit_add")}
+                                </button>
+                            </div>
 
                             {move || {
                                 let dc = dc_sig.get();
@@ -733,11 +786,20 @@ pub fn CombatLogPanel(
                                 let d_round = draft_round.get();
                                 let snap = snapshot.get();
                                 let sum = summarize_tokens(&d.tokens);
-                                let ch_num = d
-                                    .ch_manual_override
-                                    .as_deref()
-                                    .map(parse_non_neg)
-                                    .unwrap_or(sum.ch_sum);
+                                let (ch_num, has_ch_cost) = match d.ch_manual_override.as_deref() {
+                                    Some(raw) => match parse_optional_non_neg(raw) {
+                                        Some(v) => (v, true),
+                                        None => (0, false),
+                                    },
+                                    None => (sum.ch_sum, sum.has_ch_cost),
+                                };
+                                let ch_input_val = d.ch_manual_override.clone().unwrap_or_else(|| {
+                                    if sum.has_ch_cost {
+                                        sum.ch_sum.to_string()
+                                    } else {
+                                        String::new()
+                                    }
+                                });
                                 let consumes_action = d.consumes_action_override.unwrap_or(if d.tokens.is_empty() {
                                     true
                                 } else {
@@ -760,7 +822,7 @@ pub fn CombatLogPanel(
                                     "free"
                                 };
 
-                                let warnings = if !d.tokens.is_empty() {
+                                let warnings = if !d.tokens.is_empty() || has_ch_cost {
                                     collect_warnings(
                                         loc,
                                         true,
@@ -769,6 +831,7 @@ pub fn CombatLogPanel(
                                         d_round,
                                         &d.tokens,
                                         ch_num,
+                                        has_ch_cost,
                                         consumes_action,
                                         consumes_nca,
                                         consumes_int,
@@ -782,6 +845,8 @@ pub fn CombatLogPanel(
                                 let mut summary_parts = Vec::new();
                                 if ch_num > 0 {
                                     summary_parts.push(format!("-{ch_num} CH"));
+                                } else if has_ch_cost {
+                                    summary_parts.push("0 CH".to_string());
                                 }
                                 let dmg_num = parse_non_neg(&d.damage_input);
                                 if dmg_num > 0 {
@@ -794,30 +859,39 @@ pub fn CombatLogPanel(
                                 if consumes_int {
                                     summary_parts.push(t(loc, "combat_log_int_tag"));
                                 }
-                                let tokens_empty = d.tokens.is_empty();
+                                let has_custom_adjustments = d.ch_manual_override.is_some()
+                                    || dmg_num > 0
+                                    || heal_num > 0
+                                    || consumes_int;
 
                                 view! {
-                                    <div class="flex flex-col gap-2.5">
-                                        <div class="flex flex-wrap items-center justify-between gap-2">
-                                            <div class="flex flex-wrap items-center gap-1.5">
-                                                {ESSENTIAL_ACTIONS.iter().map(|preset| {
-                                                    let defs = infer_from_essential_action(preset, loc, dc.is_saigo_low_ch);
-                                                    let chip_tid = format!("combat-form-chip-{}", preset.key.as_str());
-                                                    let pkey = preset.key;
-                                                    view! {
-                                                        <button
-                                                            type="button"
-                                                            class="cursor-pointer rounded-full border border-edge bg-panel px-2.5 py-1 text-[11px] font-medium text-muted transition hover:border-accent hover:text-ink"
-                                                            data-testid=chip_tid
-                                                            on:click=move |_| handle_quick_chip(pkey)
-                                                        >
-                                                            {format!("+ {}", defs.skill_name)}
-                                                        </button>
-                                                    }
-                                                }).collect_view()}
-                                            </div>
+                                    <div class="flex flex-col gap-2">
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <span class="mr-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                                                {t(loc, "combat_composer_quick_label")}
+                                            </span>
+                                            {ESSENTIAL_ACTIONS.iter().map(|preset| {
+                                                let defs = infer_from_essential_action(preset, loc, dc.is_saigo_low_ch);
+                                                let chip_tid = format!("combat-form-chip-{}", preset.key.as_str());
+                                                let pkey = preset.key;
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="cursor-pointer rounded-full border border-edge/80 bg-panel px-2.5 py-0.5 text-[11px] font-medium text-muted transition hover:border-accent hover:text-ink"
+                                                        data-testid=chip_tid
+                                                        on:click=move |_| handle_quick_chip(pkey)
+                                                    >
+                                                        {format!("+ {}", defs.skill_name)}
+                                                    </button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
 
-                                            <div class="flex flex-wrap items-center gap-2">
+                                        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-edge/50 pt-2">
+                                            <div class="flex flex-wrap items-center gap-1.5">
+                                                <span class="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                                                    {t(loc, "combat_composer_mode_label")}
+                                                </span>
                                                 <div
                                                     class="inline-flex overflow-hidden rounded-lg border border-edge bg-panel text-[11px]"
                                                     role="group"
@@ -826,10 +900,11 @@ pub fn CombatLogPanel(
                                                     <button
                                                         type="button"
                                                         class=if action_mode == "action" {
-                                                            "cursor-pointer bg-accent px-2 py-1 font-bold text-bg"
+                                                            "cursor-pointer bg-accent px-2.5 py-1 font-bold text-bg"
                                                         } else {
-                                                            "cursor-pointer px-2 py-1 text-muted hover:text-ink"
+                                                            "cursor-pointer px-2.5 py-1 text-muted hover:text-ink"
                                                         }
+                                                        title=t(loc, "combat_mode_action_hint")
                                                         aria-pressed=(action_mode == "action").to_string()
                                                         data-testid="combat-form-mode-action"
                                                         on:click=move |_| draft.update(|st| {
@@ -843,9 +918,9 @@ pub fn CombatLogPanel(
                                                     <button
                                                         type="button"
                                                         class=if action_mode == "anticipation" {
-                                                            "cursor-pointer bg-amber-500 px-2 py-1 font-bold text-bg"
+                                                            "cursor-pointer bg-amber-500 px-2.5 py-1 font-bold text-bg"
                                                         } else {
-                                                            "cursor-pointer px-2 py-1 text-muted hover:text-ink"
+                                                            "cursor-pointer px-2.5 py-1 text-muted hover:text-ink"
                                                         }
                                                         title=t(loc, "combat_mode_anticipation_hint")
                                                         aria-pressed=(action_mode == "anticipation").to_string()
@@ -861,10 +936,11 @@ pub fn CombatLogPanel(
                                                     <button
                                                         type="button"
                                                         class=if action_mode == "nca" {
-                                                            "cursor-pointer bg-purple-500 px-2 py-1 font-bold text-white"
+                                                            "cursor-pointer bg-purple-500 px-2.5 py-1 font-bold text-white"
                                                         } else {
-                                                            "cursor-pointer px-2 py-1 text-muted hover:text-ink"
+                                                            "cursor-pointer px-2.5 py-1 text-muted hover:text-ink"
                                                         }
+                                                        title=t(loc, "combat_mode_nca_hint")
                                                         aria-pressed=(action_mode == "nca").to_string()
                                                         data-testid="combat-form-mode-nca"
                                                         on:click=move |_| draft.update(|st| {
@@ -878,10 +954,11 @@ pub fn CombatLogPanel(
                                                     <button
                                                         type="button"
                                                         class=if action_mode == "free" {
-                                                            "cursor-pointer bg-emerald-600 px-2 py-1 font-bold text-white"
+                                                            "cursor-pointer bg-emerald-600 px-2.5 py-1 font-bold text-white"
                                                         } else {
-                                                            "cursor-pointer px-2 py-1 text-muted hover:text-ink"
+                                                            "cursor-pointer px-2.5 py-1 text-muted hover:text-ink"
                                                         }
+                                                        title=t(loc, "combat_mode_free_hint")
                                                         aria-pressed=(action_mode == "free").to_string()
                                                         data-testid="combat-form-mode-free"
                                                         on:click=move |_| draft.update(|st| {
@@ -893,50 +970,44 @@ pub fn CombatLogPanel(
                                                         {t(loc, "combat_mode_free")}
                                                     </button>
                                                 </div>
+                                            </div>
 
+                                            <div class="flex flex-wrap items-center gap-2">
                                                 {(!summary_parts.is_empty()).then(|| view! {
-                                                    <span class="text-xs font-semibold tabular-nums text-muted">
+                                                    <span class="rounded-md bg-panel px-2 py-0.5 text-xs font-semibold tabular-nums text-muted">
                                                         {summary_parts.join(" · ")}
                                                     </span>
                                                 })}
 
                                                 <button
                                                     type="button"
-                                                    class=if d.show_details {
-                                                        "cursor-pointer rounded-lg border border-accent bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent"
+                                                    class=if d.show_details || has_custom_adjustments {
+                                                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-accent bg-accent-soft px-3 py-1 text-xs font-semibold text-accent"
                                                     } else {
-                                                        "cursor-pointer rounded-lg border border-edge bg-panel px-2.5 py-1 text-xs font-medium text-ink hover:border-accent"
+                                                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-edge bg-panel px-3 py-1 text-xs font-medium text-muted transition hover:border-accent hover:text-ink"
                                                     }
                                                     aria-expanded=d.show_details.to_string()
                                                     data-testid="combat-form-details-toggle"
                                                     on:click=move |_| draft.update(|st| st.show_details = !st.show_details)
                                                 >
-                                                    {t(loc, "combat_composer_details_btn")}
-                                                </button>
-
-                                                <button
-                                                    type="button"
-                                                    class="cursor-pointer rounded-lg border border-accent bg-accent px-3 py-1 text-xs font-bold text-bg transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
-                                                    data-testid="combat-form-submit"
-                                                    disabled=move || tokens_empty && draft_query.get().trim().is_empty()
-                                                    on:click=move |_| submit_draft(None)
-                                                >
-                                                    {t(loc, "combat_form_submit_add")}
+                                                    <span>{t(loc, "combat_composer_details_btn")}</span>
+                                                    <span aria-hidden="true">{if d.show_details { "▾" } else { "▸" }}</span>
                                                 </button>
                                             </div>
                                         </div>
 
                                         {d.show_details.then(|| view! {
-                                            <div class="flex flex-col gap-2.5 border-t border-edge pt-2.5">
+                                            <div class="flex flex-col gap-2.5 rounded-lg border border-edge/80 bg-panel/70 p-2.5">
                                                 <div class="grid grid-cols-3 gap-2">
                                                     <label class="flex flex-col gap-1 text-xs text-muted">
                                                         <span>{t(loc, "combat_form_ch_label")}</span>
                                                         <input
                                                             type="number"
                                                             min="0"
-                                                            class="w-full rounded-lg border border-edge bg-panel px-2.5 py-1.5 text-sm tabular-nums text-ink"
+                                                            class="w-full rounded-lg border border-edge bg-panel-soft px-2.5 py-1.5 text-sm tabular-nums text-ink placeholder:text-muted/50"
                                                             data-testid="combat-form-ch"
-                                                            prop:value=d.ch_manual_override.clone().unwrap_or_else(|| sum.ch_sum.to_string())
+                                                            placeholder="—"
+                                                            prop:value=ch_input_val.clone()
                                                             on:input=move |ev| draft.update(|st| st.ch_manual_override = Some(event_target_value(&ev)))
                                                             on:keydown=move |ev| {
                                                                 if ev.key() == "Enter" {
@@ -951,7 +1022,7 @@ pub fn CombatLogPanel(
                                                         <input
                                                             type="number"
                                                             min="0"
-                                                            class="w-full rounded-lg border border-edge bg-panel px-2.5 py-1.5 text-sm tabular-nums text-ink"
+                                                            class="w-full rounded-lg border border-edge bg-panel-soft px-2.5 py-1.5 text-sm tabular-nums text-ink"
                                                             data-testid="combat-form-damage"
                                                             prop:value=d.damage_input.clone()
                                                             placeholder="0"
@@ -969,7 +1040,7 @@ pub fn CombatLogPanel(
                                                         <input
                                                             type="number"
                                                             min="0"
-                                                            class="w-full rounded-lg border border-edge bg-panel px-2.5 py-1.5 text-sm tabular-nums text-ink"
+                                                            class="w-full rounded-lg border border-edge bg-panel-soft px-2.5 py-1.5 text-sm tabular-nums text-ink"
                                                             data-testid="combat-form-heal"
                                                             prop:value=d.heal_input.clone()
                                                             placeholder="0"
@@ -984,76 +1055,34 @@ pub fn CombatLogPanel(
                                                     </label>
                                                 </div>
 
-                                                <div class="flex flex-wrap items-center gap-3 text-xs text-ink">
-                                                    <label class="inline-flex cursor-pointer items-center gap-1.5">
-                                                        <input
-                                                            type="checkbox"
-                                                            data-testid="combat-form-no-action"
-                                                            prop:checked=!consumes_action
-                                                            on:change=move |ev| {
-                                                                let checked = event_target_checked(&ev);
-                                                                draft.update(|st| st.consumes_action_override = Some(!checked));
-                                                            }
-                                                        />
-                                                        <span>{t(loc, "combat_form_no_action_toggle")}</span>
-                                                    </label>
-                                                    <label class="inline-flex cursor-pointer items-center gap-1.5">
-                                                        <input
-                                                            type="checkbox"
-                                                            data-testid="combat-form-nca-counted"
-                                                            prop:checked=consumes_nca
-                                                            on:change=move |ev| {
-                                                                let checked = event_target_checked(&ev);
-                                                                draft.update(|st| st.consumes_nca_override = Some(checked));
-                                                            }
-                                                        />
-                                                        <span>{t(loc, "combat_form_nca_counted_toggle")}</span>
-                                                    </label>
-                                                    <label class="inline-flex cursor-pointer items-center gap-1.5">
-                                                        <input
-                                                            type="checkbox"
-                                                            data-testid="combat-form-anticipation"
-                                                            prop:checked=is_anticipation
-                                                            on:change=move |ev| {
-                                                                let checked = event_target_checked(&ev);
-                                                                draft.update(|st| {
-                                                                    st.is_anticipation_override = Some(checked);
-                                                                    if checked {
-                                                                        st.consumes_action_override = Some(true);
-                                                                        st.consumes_nca_override = Some(false);
-                                                                    }
-                                                                });
-                                                            }
-                                                        />
-                                                        <span>{t(loc, "combat_form_anticipation_toggle")}</span>
-                                                    </label>
-                                                    <label class="inline-flex cursor-pointer items-center gap-1.5">
-                                                        <input
-                                                            type="checkbox"
-                                                            data-testid="combat-form-int-tool"
-                                                            prop:checked=consumes_int
-                                                            on:change=move |ev| {
-                                                                let checked = event_target_checked(&ev);
-                                                                draft.update(|st| st.consumes_int_tool_override = Some(checked));
-                                                            }
-                                                        />
-                                                        <span>{t(loc, "combat_form_int_tool_toggle")}</span>
-                                                    </label>
+                                                <div class="flex flex-wrap items-center gap-2 text-xs">
+                                                    <button
+                                                        type="button"
+                                                        class=if consumes_int {
+                                                            "cursor-pointer rounded-full border border-sky-400 bg-sky-500/20 px-3 py-1 text-xs font-bold text-sky-100"
+                                                        } else {
+                                                            "cursor-pointer rounded-full border border-edge bg-panel-soft px-3 py-1 text-xs text-muted hover:border-accent hover:text-ink"
+                                                        }
+                                                        aria-pressed=consumes_int.to_string()
+                                                        data-testid="combat-form-int-tool"
+                                                        on:click=move |_| draft.update(|st| st.consumes_int_tool_override = Some(!consumes_int))
+                                                    >
+                                                        {t(loc, "combat_form_int_tool_toggle")}
+                                                    </button>
                                                     {(dc.roster.extra_ch_max > 0).then(|| view! {
-                                                        <label class="inline-flex cursor-pointer items-center gap-1.5">
-                                                            <input
-                                                                type="checkbox"
-                                                                data-testid="combat-form-extra-ch"
-                                                                prop:checked=use_extra
-                                                                on:change=move |ev| {
-                                                                    let checked = event_target_checked(&ev);
-                                                                    draft.update(|st| st.use_extra_ch = Some(checked));
-                                                                }
-                                                            />
-                                                            <span>
-                                                                {t_args(loc, "combat_form_extra_ch_toggle", &[("remaining", dc.extra_ch_remaining.to_string())])}
-                                                            </span>
-                                                        </label>
+                                                        <button
+                                                            type="button"
+                                                            class=if use_extra {
+                                                                "cursor-pointer rounded-full border border-sky-400 bg-sky-500/20 px-3 py-1 text-xs font-bold text-sky-100"
+                                                            } else {
+                                                                "cursor-pointer rounded-full border border-edge bg-panel-soft px-3 py-1 text-xs text-muted hover:border-accent hover:text-ink"
+                                                            }
+                                                            aria-pressed=use_extra.to_string()
+                                                            data-testid="combat-form-extra-ch"
+                                                            on:click=move |_| draft.update(|st| st.use_extra_ch = Some(!use_extra))
+                                                        >
+                                                            {t_args(loc, "combat_form_extra_ch_toggle", &[("remaining", dc.extra_ch_remaining.to_string())])}
+                                                        </button>
                                                     })}
                                                 </div>
                                             </div>
@@ -1165,6 +1194,10 @@ pub fn CombatLogPanel(
                                                             let orig_same_fighter = entry.combatant_id == ec.roster.id;
                                                             let avail_extra = ec.extra_ch_remaining
                                                                 + if orig_same_fighter { er.prior_extra_ch_cost } else { 0 };
+                                                            let (edit_ch_val, edit_has_ch) = match parse_optional_non_neg(&er.ch_input) {
+                                                                Some(v) => (v, true),
+                                                                None => (0, false),
+                                                            };
                                                             let edit_warns = if !er.tokens.is_empty() {
                                                                 collect_warnings(
                                                                     loc,
@@ -1173,7 +1206,8 @@ pub fn CombatLogPanel(
                                                                     &ec,
                                                                     er.round,
                                                                     &er.tokens,
-                                                                    parse_non_neg(&er.ch_input),
+                                                                    edit_ch_val,
+                                                                    edit_has_ch,
                                                                     er.consumes_action,
                                                                     er.consumes_nca,
                                                                     er.consumes_int_tool,
@@ -1296,8 +1330,10 @@ pub fn CombatLogPanel(
                                                                             on_add_token=Callback::new(move |(tok, _): (CombatLogToken, Option<InferredSkillDefaults>)| {
                                                                                 edit_row.update(|opt| {
                                                                                     if let Some(st) = opt {
-                                                                                        let cur_ch = parse_non_neg(&st.ch_input);
-                                                                                        st.ch_input = (cur_ch + tok.ch_cost).to_string();
+                                                                                        if tok.has_ch_cost || tok.ch_cost > 0 {
+                                                                                            let cur_ch = parse_optional_non_neg(&st.ch_input).unwrap_or(0);
+                                                                                            st.ch_input = (cur_ch + tok.ch_cost).to_string();
+                                                                                        }
                                                                                         st.consumes_action = st.consumes_action || tok.consumes_action;
                                                                                         st.consumes_nca = st.consumes_nca || tok.consumes_nca;
                                                                                         st.is_anticipation = (st.is_anticipation || tok.is_anticipation) && st.consumes_action;
@@ -1310,9 +1346,16 @@ pub fn CombatLogPanel(
                                                                                 edit_row.update(|opt| {
                                                                                     if let Some(st) = opt {
                                                                                         let removed_ch = st.tokens.iter().find(|t| t.id == tid).map(|t| t.ch_cost).unwrap_or(0);
-                                                                                        let cur_ch = parse_non_neg(&st.ch_input);
-                                                                                        st.ch_input = (cur_ch - removed_ch).max(0).to_string();
                                                                                         st.tokens.retain(|t| t.id != tid);
+                                                                                        if let Some(cur_ch) = parse_optional_non_neg(&st.ch_input) {
+                                                                                            let next_ch = (cur_ch - removed_ch).max(0);
+                                                                                            let any_ch = st.tokens.iter().any(|t| t.has_ch_cost || t.ch_cost > 0);
+                                                                                            st.ch_input = if next_ch > 0 || any_ch {
+                                                                                                next_ch.to_string()
+                                                                                            } else {
+                                                                                                String::new()
+                                                                                            };
+                                                                                        }
                                                                                     }
                                                                                 });
                                                                             })
@@ -1350,7 +1393,8 @@ pub fn CombatLogPanel(
                                                                                 <input
                                                                                     type="number"
                                                                                     min="0"
-                                                                                    class="w-full rounded border border-edge bg-panel-soft px-2 py-1 text-xs tabular-nums text-ink"
+                                                                                    placeholder="—"
+                                                                                    class="w-full rounded border border-edge bg-panel-soft px-2 py-1 text-xs tabular-nums text-ink placeholder:text-muted/50"
                                                                                     data-testid=ch_tid
                                                                                     prop:value=er.ch_input.clone()
                                                                                     on:input=move |ev| edit_row.update(|opt| if let Some(st) = opt { st.ch_input = event_target_value(&ev); })
@@ -1665,15 +1709,31 @@ pub fn CombatLogPanel(
                                                             </div>
 
                                                             <div class="flex flex-wrap items-center gap-1.5">
-                                                                {(entry.ch_cost > 0 || entry.extra_ch_cost > 0).then(|| view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        class="cursor-pointer rounded-md bg-sky-500/20 px-2 py-0.5 font-semibold tabular-nums text-sky-300 hover:bg-sky-500/30"
-                                                                        on:click=move |_| open_inline_edit(&entry_ch)
-                                                                    >
-                                                                        {format!("-{} CH", entry.ch_cost + entry.extra_ch_cost)}
-                                                                    </button>
-                                                                })}
+                                                                {if entry.ch_cost > 0 || entry.extra_ch_cost > 0 {
+                                                                    Some(view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="cursor-pointer rounded-md bg-sky-500/20 px-2 py-0.5 font-semibold tabular-nums text-sky-300 hover:bg-sky-500/30"
+                                                                            on:click=move |_| open_inline_edit(&entry_ch)
+                                                                        >
+                                                                            {format!("-{} CH", entry.ch_cost + entry.extra_ch_cost)}
+                                                                        </button>
+                                                                    }.into_any())
+                                                                } else if entry.has_ch_cost {
+                                                                    let zero_ch_tid = format!("combat-log-zero-ch-{eid}");
+                                                                    Some(view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="cursor-pointer rounded-md border border-sky-400/40 bg-sky-500/10 px-2 py-0.5 font-semibold tabular-nums text-sky-200 hover:bg-sky-500/20"
+                                                                            data-testid=zero_ch_tid
+                                                                            on:click=move |_| open_inline_edit(&entry_ch)
+                                                                        >
+                                                                            "0 CH"
+                                                                        </button>
+                                                                    }.into_any())
+                                                                } else {
+                                                                    None
+                                                                }}
                                                                 {(entry.damage_taken > 0).then(|| view! {
                                                                     <button
                                                                         type="button"

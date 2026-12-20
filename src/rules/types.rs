@@ -414,6 +414,8 @@ pub struct CharacterProfile {
     pub vit_bonus: i32,
     #[serde(default)]
     pub ch_bonus: i32,
+    #[serde(default)]
+    pub int_uses_bonus: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
