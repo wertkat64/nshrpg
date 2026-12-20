@@ -88,6 +88,7 @@ fn character_storage_crud_migration_corruption_recovery_and_slugify() {
             village: "Konohagakure".to_string(),
             ninja_rank: "Chunin".to_string(),
             specialty: "Tactics".to_string(),
+            int_uses_bonus: 2,
             ..CharacterProfile::default()
         },
         stats,
@@ -103,6 +104,7 @@ fn character_storage_crud_migration_corruption_recovery_and_slugify() {
     assert!(!loaded.recovered_from_corruption);
     assert_eq!(loaded.characters.len(), 1);
     assert_eq!(loaded.characters[0].id, saved_char.id);
+    assert_eq!(loaded.characters[0].profile.int_uses_bonus, 2);
 
     let deleted = delete_character_in(&saved_char.id, Some(&mut mem));
     assert!(deleted.ok);

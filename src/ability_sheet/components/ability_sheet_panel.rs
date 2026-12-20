@@ -215,43 +215,72 @@ pub fn AbilitySheetSidePanel(
                     </div>
                 </div>
 
-                // Optional single-profile link selector when saved characters exist
+                // Optional single-profile link selector as 1-click badges when multiple saved characters exist
                 {move || {
                     let chars = characters.get();
-                    if chars.is_empty() {
+                    if chars.len() <= 1 {
                         return None;
                     }
                     let loc = i18n.get();
-                    let cur_id = config.get().profile_character_id.unwrap_or_default();
+                    let cur_id = config.get().profile_character_id;
+                    let is_auto = cur_id.is_none();
                     Some(view! {
-                        <label class="flex items-center gap-2 text-[11px] text-muted">
-                            <span class="shrink-0 font-medium">
+                        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span class="shrink-0 font-medium text-muted">
                                 {t(loc, "ability_sheet_profile_label")}
                             </span>
-                            <select
-                                class="min-w-0 flex-1 rounded-lg border border-edge bg-panel-soft px-2 py-1 text-xs text-ink"
+                            <div
+                                class="flex flex-wrap items-center gap-1"
+                                role="group"
                                 data-testid="ability-sheet-profile-select"
-                                prop:value=cur_id
-                                on:change=move |ev| {
-                                    let val = event_target_value(&ev);
-                                    let mut next = config.get_untracked();
-                                    next.profile_character_id = if val.is_empty() { None } else { Some(val) };
-                                    on_change_config.run(next);
-                                }
                             >
-                                <option value="">
+                                <button
+                                    type="button"
+                                    class=if is_auto {
+                                        "cursor-pointer rounded-full border border-accent bg-accent-soft px-2 py-0.5 text-[11px] font-bold text-ink"
+                                    } else {
+                                        "cursor-pointer rounded-full border border-edge bg-panel-soft px-2 py-0.5 text-[11px] text-muted hover:border-accent hover:text-ink"
+                                    }
+                                    aria-pressed=is_auto.to_string()
+                                    on:click=move |_| {
+                                        let mut next = config.get_untracked();
+                                        next.profile_character_id = None;
+                                        on_change_config.run(next);
+                                    }
+                                >
                                     {t_args(
                                         loc,
                                         "ability_sheet_profile_auto",
                                         &[("name", sheet_data.get().profile_name)],
                                     )}
-                                </option>
+                                </button>
                                 {chars
                                     .into_iter()
-                                    .map(|c| view! { <option value=c.id>{c.profile.name}</option> })
+                                    .map(|c| {
+                                        let is_sel = cur_id.as_deref() == Some(c.id.as_str());
+                                        let cid = c.id.clone();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class=if is_sel {
+                                                    "cursor-pointer rounded-full border border-accent bg-accent px-2 py-0.5 text-[11px] font-bold text-bg"
+                                                } else {
+                                                    "cursor-pointer rounded-full border border-edge bg-panel-soft px-2 py-0.5 text-[11px] text-muted hover:border-accent hover:text-ink"
+                                                }
+                                                aria-pressed=is_sel.to_string()
+                                                on:click=move |_| {
+                                                    let mut next = config.get_untracked();
+                                                    next.profile_character_id = Some(cid.clone());
+                                                    on_change_config.run(next);
+                                                }
+                                            >
+                                                {c.profile.name}
+                                            </button>
+                                        }
+                                    })
                                     .collect_view()}
-                            </select>
-                        </label>
+                            </div>
+                        </div>
                     })
                 }}
 

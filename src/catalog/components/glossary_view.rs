@@ -4,7 +4,9 @@ use leptos::prelude::*;
 use crate::catalog::components::technique_card::CatalogTechniqueCard;
 use crate::catalog::constants::{CATALOG_AVAILABILITIES, CATALOG_PAGE_SIZE};
 use crate::catalog::loader::{CatalogLoadStatus, use_catalog};
-use crate::catalog::requirements::normalize_search_text;
+use crate::catalog::requirements::{
+    normalize_search_text, score_search_partial, score_search_text,
+};
 use crate::catalog::types::CatalogTechnique;
 use crate::i18n::{
     t, t_args, translate_catalog_availability, translate_technique_category,
@@ -88,9 +90,11 @@ pub fn GlossaryView(
         let cat = category_filter.get();
         let avail = availability_filter.get();
 
-        idx.techniques
+        let base_matches: Vec<(usize, &CatalogTechnique)> = idx
+            .techniques
             .iter()
-            .filter(|tech| {
+            .enumerate()
+            .filter(|(_, tech)| {
                 if !vil.is_empty() && tech.village != vil {
                     return false;
                 }
@@ -106,20 +110,60 @@ pub fn GlossaryView(
                 if !avail.is_empty() && tech.availability.as_str() != avail {
                     return false;
                 }
-                if !norm_q.is_empty() {
-                    let hay = idx
-                        .search_text_by_id
-                        .get(&tech.id)
-                        .map(|s| s.as_str())
-                        .unwrap_or("");
-                    if !hay.contains(&norm_q) {
-                        return false;
-                    }
-                }
                 true
             })
-            .cloned()
-            .collect::<Vec<_>>()
+            .collect();
+
+        if norm_q.is_empty() {
+            return base_matches.into_iter().map(|(_, t)| t.clone()).collect();
+        }
+
+        let mut scored: Vec<(f64, &CatalogTechnique)> = Vec::new();
+        for &(i, tech) in &base_matches {
+            let name_score = if let Some(names) = idx.normalized_names.get(i) {
+                score_search_text(&names.name, &norm_q)
+                    .max(score_search_text(&names.romaji, &norm_q))
+                    .max(score_search_text(&names.spanish, &norm_q))
+            } else {
+                0.0
+            };
+            let full_score = if name_score > 0.0 {
+                name_score
+            } else {
+                let hay = idx
+                    .search_text_by_id
+                    .get(&tech.id)
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
+                score_search_text(hay, &norm_q) * 0.7
+            };
+            if full_score > 0.0 {
+                scored.push((full_score, tech));
+            }
+        }
+
+        if scored.is_empty() && norm_q.contains(' ') {
+            for &(i, tech) in &base_matches {
+                let p_score = if let Some(names) = idx.normalized_names.get(i) {
+                    score_search_partial(&names.name, &norm_q)
+                        .max(score_search_partial(&names.romaji, &norm_q))
+                        .max(score_search_partial(&names.spanish, &norm_q))
+                } else {
+                    0.0
+                };
+                if p_score > 0.0 {
+                    scored.push((p_score, tech));
+                }
+            }
+        }
+
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.name.cmp(&b.1.name))
+        });
+
+        scored.into_iter().map(|(_, t)| t.clone()).collect()
     });
 
     let reset_filters = move |_| {

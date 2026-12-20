@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::combat::constants::{
-    MAX_COMBAT_LOG_ENTRIES, MAX_COMBAT_STAT_VALUE, MAX_COMBAT_TEXT_LENGTH, MAX_COMBATANTS_PER_TEAM,
-    MAX_TOKENS_PER_ENTRY, MAX_UNDO_SNAPSHOTS,
+    MAX_COMBAT_INT_USES, MAX_COMBAT_LOG_ENTRIES, MAX_COMBAT_STAT_VALUE, MAX_COMBAT_TEXT_LENGTH,
+    MAX_COMBATANTS_PER_TEAM, MAX_TOKENS_PER_ENTRY, MAX_UNDO_SNAPSHOTS,
 };
 use crate::combat::engine::derive_state::derive_combat_snapshot;
 use crate::combat::engine::durations::sanitize_duration_spec;
@@ -25,6 +25,7 @@ pub struct CombatLogEntryDraft {
     pub tokens: Option<Vec<CombatLogToken>>,
     pub ch_cost: i32,
     pub extra_ch_cost: i32,
+    pub has_ch_cost: bool,
     pub damage_taken: i32,
     pub heal_amount: Option<i32>,
     pub cooldown_spec: CooldownSpec,
@@ -59,6 +60,10 @@ pub enum CombatAction {
     EndSustainedCooldown {
         entry_id: String,
         token_id: Option<String>,
+    },
+    UpdateCombatantIntUsesMax {
+        combatant_id: String,
+        int_tool_uses_max: i32,
     },
     PassTurn,
     Undo,
@@ -134,12 +139,14 @@ fn sanitize_tokens(
         let can_end_manually = raw.cooldown_spec.kind == CooldownKind::PostEffectRounds
             || duration_spec.kind != DurationKind::None;
 
+        let ch_cost = clamp_non_neg(raw.ch_cost, MAX_COMBAT_STAT_VALUE * 10);
         sanitized.push(CombatLogToken {
             id,
             skill_key,
             label,
             kind: raw.kind,
-            ch_cost: clamp_non_neg(raw.ch_cost, MAX_COMBAT_STAT_VALUE * 10),
+            ch_cost,
+            has_ch_cost: raw.has_ch_cost || ch_cost > 0,
             cooldown_spec: raw.cooldown_spec,
             duration_spec,
             ended_at_round: if can_end_manually { prev_ended } else { None },
@@ -236,6 +243,9 @@ fn sanitize_draft_to_entry(
         .filter(|&h| h > 0)
         .map(|h| clamp_non_neg(h, MAX_COMBAT_STAT_VALUE * 10));
 
+    let ch_cost = clamp_non_neg(draft.ch_cost, MAX_COMBAT_STAT_VALUE * 10);
+    let extra_ch_cost = clamp_non_neg(draft.extra_ch_cost, MAX_COMBAT_STAT_VALUE * 10);
+
     Some(CombatLogEntry {
         id,
         round,
@@ -243,8 +253,9 @@ fn sanitize_draft_to_entry(
         skill_key,
         skill_name,
         tokens,
-        ch_cost: clamp_non_neg(draft.ch_cost, MAX_COMBAT_STAT_VALUE * 10),
-        extra_ch_cost: clamp_non_neg(draft.extra_ch_cost, MAX_COMBAT_STAT_VALUE * 10),
+        ch_cost,
+        extra_ch_cost,
+        has_ch_cost: draft.has_ch_cost || (ch_cost + extra_ch_cost) > 0,
         damage_taken: clamp_non_neg(draft.damage_taken, MAX_COMBAT_STAT_VALUE * 10),
         heal_amount,
         cooldown_spec,
@@ -578,6 +589,33 @@ pub fn combat_reducer(state: CombatStateWithUndo, action: CombatAction) -> Comba
                             }
                         }
                     }
+                }
+            }
+            let next_undo = push_undo(&state.undo_stack, session.clone());
+            CombatStateWithUndo {
+                session: Some(next_session),
+                undo_stack: next_undo,
+            }
+        }
+
+        CombatAction::UpdateCombatantIntUsesMax {
+            combatant_id,
+            int_tool_uses_max,
+        } => {
+            let Some(session) = state.session.as_ref() else {
+                return state;
+            };
+            let clamped = int_tool_uses_max.clamp(0, MAX_COMBAT_INT_USES);
+            let Some(existing) = session.roster.iter().find(|r| r.id == combatant_id) else {
+                return state;
+            };
+            if existing.int_tool_uses_max == clamped {
+                return state;
+            }
+            let mut next_session = session.clone();
+            for r in &mut next_session.roster {
+                if r.id == combatant_id {
+                    r.int_tool_uses_max = clamped;
                 }
             }
             let next_undo = push_undo(&state.undo_stack, session.clone());

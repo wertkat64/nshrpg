@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 use regex::Regex;
 
-use crate::catalog::requirements::normalize_search_text;
+use crate::catalog::requirements::{
+    normalize_search_text, score_search_partial, score_search_text,
+};
 use crate::catalog::types::{CatalogIndex, CatalogTechnique};
 use crate::combat::constants::{
     DEFAULT_TOOL_KIT_PRESETS, FLEE_COMMAND_ID, MIN_SKILL_SUGGESTION_QUERY_CHARS,
@@ -55,6 +57,7 @@ pub struct InferredSkillDefaults {
     pub skill_name: String,
     pub token_kind: CombatTokenKind,
     pub ch_cost: i32,
+    pub has_ch_cost: bool,
     pub cooldown_preset_key: CooldownPresetKey,
     pub duration_spec: DurationSpec,
     pub duration_options: Vec<DurationSpec>,
@@ -74,6 +77,7 @@ pub struct EssentialActionPreset {
     pub label_es: &'static str,
     pub label_en: &'static str,
     pub ch_cost: i32,
+    pub has_ch_cost: bool,
     pub cooldown_preset_key: CooldownPresetKey,
     pub consumes_action: bool,
     pub consumes_int_tool: bool,
@@ -87,6 +91,7 @@ pub const ESSENTIAL_ACTIONS: &[EssentialActionPreset] = &[
         label_es: "Recibe daño",
         label_en: "Take Damage",
         ch_cost: 0,
+        has_ch_cost: false,
         cooldown_preset_key: CooldownPresetKey::None,
         consumes_action: false,
         consumes_int_tool: false,
@@ -98,6 +103,7 @@ pub const ESSENTIAL_ACTIONS: &[EssentialActionPreset] = &[
         label_es: "Curación",
         label_en: "Heal",
         ch_cost: 0,
+        has_ch_cost: false,
         cooldown_preset_key: CooldownPresetKey::None,
         consumes_action: false,
         consumes_int_tool: false,
@@ -109,6 +115,7 @@ pub const ESSENTIAL_ACTIONS: &[EssentialActionPreset] = &[
         label_es: "Evadir",
         label_en: "Evade",
         ch_cost: 0,
+        has_ch_cost: true,
         cooldown_preset_key: CooldownPresetKey::None,
         consumes_action: false,
         consumes_int_tool: false,
@@ -120,6 +127,7 @@ pub const ESSENTIAL_ACTIONS: &[EssentialActionPreset] = &[
         label_es: "Defender / Bloqueo",
         label_en: "Defend / Block",
         ch_cost: 0,
+        has_ch_cost: true,
         cooldown_preset_key: CooldownPresetKey::None,
         consumes_action: false,
         consumes_int_tool: false,
@@ -131,6 +139,7 @@ pub const ESSENTIAL_ACTIONS: &[EssentialActionPreset] = &[
         label_es: "Liberar",
         label_en: "Release",
         ch_cost: 0,
+        has_ch_cost: true,
         cooldown_preset_key: CooldownPresetKey::None,
         consumes_action: true,
         consumes_int_tool: false,
@@ -142,6 +151,7 @@ pub const ESSENTIAL_ACTIONS: &[EssentialActionPreset] = &[
         label_es: "Atacar",
         label_en: "Basic Attack",
         ch_cost: 0,
+        has_ch_cost: true,
         cooldown_preset_key: CooldownPresetKey::None,
         consumes_action: true,
         consumes_int_tool: false,
@@ -153,6 +163,7 @@ pub const ESSENTIAL_ACTIONS: &[EssentialActionPreset] = &[
         label_es: "Huir",
         label_en: "Flee",
         ch_cost: 0,
+        has_ch_cost: false,
         cooldown_preset_key: CooldownPresetKey::None,
         consumes_action: false,
         consumes_int_tool: false,
@@ -264,11 +275,13 @@ pub fn infer_from_essential_action(
     locale: AppLocale,
     is_saigo_low_ch: bool,
 ) -> InferredSkillDefaults {
+    let ch_cost = apply_saigo_floor(preset.ch_cost, preset.consumes_action, is_saigo_low_ch);
     InferredSkillDefaults {
         skill_key: preset.skill_key.to_string(),
         skill_name: get_essential_action_label(preset, locale).to_string(),
         token_kind: CombatTokenKind::Essential,
-        ch_cost: apply_saigo_floor(preset.ch_cost, preset.consumes_action, is_saigo_low_ch),
+        ch_cost,
+        has_ch_cost: preset.has_ch_cost || ch_cost > 0,
         cooldown_preset_key: preset.cooldown_preset_key,
         duration_spec: DurationSpec::default(),
         duration_options: Vec::new(),
@@ -286,11 +299,13 @@ pub fn infer_from_tool_preset(
     preset: &ToolKitPreset,
     is_saigo_low_ch: bool,
 ) -> InferredSkillDefaults {
+    let ch_cost = apply_saigo_floor(preset.chakra_cost, preset.consumes_action, is_saigo_low_ch);
     InferredSkillDefaults {
         skill_key: format!("tool-{}", preset.key),
         skill_name: preset.name.to_string(),
         token_kind: CombatTokenKind::Tool,
-        ch_cost: apply_saigo_floor(preset.chakra_cost, preset.consumes_action, is_saigo_low_ch),
+        ch_cost,
+        has_ch_cost: true,
         cooldown_preset_key: CooldownPresetKey::None,
         duration_spec: DurationSpec::default(),
         duration_options: Vec::new(),
@@ -360,11 +375,19 @@ pub fn infer_from_catalog_technique(
         None
     };
 
+    let ch_cost = apply_saigo_floor(base_ch, consumes_action, is_saigo_low_ch);
+    let has_ch_cost = if is_passive {
+        ch_cost > 0
+    } else {
+        tech.chakra_cost_number.is_some() || ch_cost > 0
+    };
+
     InferredSkillDefaults {
         skill_key: tech.id.clone(),
         skill_name: tech.name.clone(),
         token_kind,
-        ch_cost: apply_saigo_floor(base_ch, consumes_action, is_saigo_low_ch),
+        ch_cost,
+        has_ch_cost,
         cooldown_preset_key,
         duration_spec,
         duration_options,
@@ -397,6 +420,7 @@ pub fn infer_from_sheet_technique(
             } else {
                 cat_ref.cached_name.clone()
             };
+            let ch_cost = apply_saigo_floor(0, true, is_saigo_low_ch);
             InferredSkillDefaults {
                 skill_key: cat_ref.catalog_id.clone(),
                 skill_name,
@@ -405,7 +429,8 @@ pub fn infer_from_sheet_technique(
                 } else {
                     CombatTokenKind::Skill
                 },
-                ch_cost: apply_saigo_floor(0, true, is_saigo_low_ch),
+                ch_cost,
+                has_ch_cost: ch_cost > 0,
                 cooldown_preset_key: CooldownPresetKey::None,
                 duration_spec: DurationSpec::default(),
                 duration_options: Vec::new(),
@@ -434,14 +459,14 @@ pub fn infer_from_sheet_technique(
             let consumes_nca = !consumes_action && !is_passive && !is_defense && is_explicit_nca;
             let consumes_int_tool = matches_int_tool_preset(&custom.name)
                 || int_tool_re().is_match(&custom.description);
-            let base_ch = custom
-                .chakra_cost
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite())
-                .map(|v| (v.round() as i32).max(0))
-                .unwrap_or(0);
+            let parsed_ch = parse_sheet_chakra_cost(&custom.chakra_cost);
+            let base_ch = parsed_ch.unwrap_or(0);
+            let ch_cost = apply_saigo_floor(base_ch, consumes_action, is_saigo_low_ch);
+            let has_ch_cost = if is_passive {
+                ch_cost > 0
+            } else {
+                parsed_ch.is_some() || ch_cost > 0
+            };
             let token_kind = if is_passive {
                 CombatTokenKind::Passive
             } else if consumes_int_tool {
@@ -462,7 +487,8 @@ pub fn infer_from_sheet_technique(
                 skill_key: format!("sheet-{}", custom.id),
                 skill_name: custom.name.clone(),
                 token_kind,
-                ch_cost: apply_saigo_floor(base_ch, consumes_action, is_saigo_low_ch),
+                ch_cost,
+                has_ch_cost,
                 cooldown_preset_key,
                 duration_spec,
                 duration_options,
@@ -478,20 +504,23 @@ pub fn infer_from_sheet_technique(
     }
 }
 
+fn parse_sheet_chakra_cost(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim().trim_matches(['[', ']']).trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let first = trimmed.split_whitespace().next()?;
+    let numeric = first
+        .trim_end_matches(|c: char| c.eq_ignore_ascii_case(&'c') || c.eq_ignore_ascii_case(&'h'));
+    numeric
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round() as i32)
+}
+
 fn score_match(haystack: &str, query: &str) -> f64 {
-    if query.is_empty() {
-        return 1.0;
-    }
-    if haystack == query {
-        return 100.0;
-    }
-    if haystack.starts_with(query) {
-        return 75.0;
-    }
-    if haystack.contains(query) {
-        return 50.0;
-    }
-    0.0
+    score_search_text(haystack, query)
 }
 
 fn source_priority(source: SkillSuggestionSource) -> f64 {
@@ -535,7 +564,7 @@ fn format_suggestion_sublabel(
             parts.push("+VIT".to_string());
         }
     }
-    if defaults.ch_cost > 0 || parts.is_empty() {
+    if defaults.has_ch_cost || defaults.ch_cost > 0 {
         parts.push(format!("{} CH", defaults.ch_cost));
     }
     if defaults.duration_options.len() >= 2 {
@@ -662,7 +691,7 @@ pub fn search_skill_suggestions(
         }
     }
 
-    // 4. Official glossary catalog (zero allocations, pre-normalized names, deferred regex inference!)
+    // 4. Official glossary catalog (pre-normalized names, deferred regex inference!)
     if let Some(idx) = catalog_index {
         for (i, tech) in idx.techniques.iter().enumerate() {
             if seen_keys.contains(&tech.id) {
@@ -693,6 +722,64 @@ pub fn search_skill_suggestions(
                     sort_label: &tech.name,
                     candidate: Candidate::Glossary(tech),
                 });
+            }
+        }
+    }
+
+    // 5. Partial multi-word fallback when full matches are scarce (e.g. "doton chekuidan" -> closest Doton techniques)
+    if candidates.len() < 3 && norm_query.contains(' ') {
+        for tech in &combatant.roster.sheet_techniques {
+            let (key, raw_name) = match tech {
+                CharacterTechnique::Catalog(r) => {
+                    let name = catalog_index
+                        .and_then(|idx| idx.by_id.get(&r.catalog_id))
+                        .map(|t| t.name.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(if r.cached_name.is_empty() {
+                            r.catalog_id.as_str()
+                        } else {
+                            r.cached_name.as_str()
+                        });
+                    (r.catalog_id.clone(), name)
+                }
+                CharacterTechnique::Custom(c) => (format!("sheet-{}", c.id), c.name.as_str()),
+            };
+            if seen_keys.contains(&key) {
+                continue;
+            }
+            let p_score = score_search_partial(&normalize_search_text(raw_name), &norm_query);
+            if p_score > 0.0 {
+                seen_keys.insert(key.clone());
+                candidates.push(ScoredCandidate {
+                    score: p_score + 5.0,
+                    key,
+                    sort_label: raw_name,
+                    candidate: Candidate::Sheet(tech),
+                });
+            }
+        }
+
+        if let Some(idx) = catalog_index {
+            for (i, tech) in idx.techniques.iter().enumerate() {
+                if seen_keys.contains(&tech.id) {
+                    continue;
+                }
+                let p_score = if let Some(names) = idx.normalized_names.get(i) {
+                    score_search_partial(&names.name, &norm_query)
+                        .max(score_search_partial(&names.romaji, &norm_query))
+                        .max(score_search_partial(&names.spanish, &norm_query))
+                } else {
+                    score_search_partial(&normalize_search_text(&tech.name), &norm_query)
+                };
+                if p_score > 0.0 {
+                    seen_keys.insert(tech.id.clone());
+                    candidates.push(ScoredCandidate {
+                        score: p_score,
+                        key: tech.id.clone(),
+                        sort_label: &tech.name,
+                        candidate: Candidate::Glossary(tech),
+                    });
+                }
             }
         }
     }

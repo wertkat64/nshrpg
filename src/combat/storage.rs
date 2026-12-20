@@ -313,13 +313,16 @@ fn sanitize_log_token(raw: &Value, idx: usize, max_round: i32) -> Option<CombatL
 
     let consumes_action = clamp_bool(obj.get("consumesAction"), true);
     let is_anticipation = clamp_bool(obj.get("isAnticipation"), false) && consumes_action;
+    let ch_cost = clamp_int(obj.get("chCost"), 0, MAX_COMBAT_STAT_VALUE * 10, 0);
+    let has_ch_cost = clamp_bool(obj.get("hasChCost"), ch_cost > 0) || ch_cost > 0;
 
     Some(CombatLogToken {
         id,
         skill_key,
         label,
         kind,
-        ch_cost: clamp_int(obj.get("chCost"), 0, MAX_COMBAT_STAT_VALUE * 10, 0),
+        ch_cost,
+        has_ch_cost,
         cooldown_spec,
         duration_spec,
         ended_at_round,
@@ -412,6 +415,10 @@ fn sanitize_log_entry(
 
     let consumes_action = clamp_bool(obj.get("consumesAction"), true);
     let is_anticipation = clamp_bool(obj.get("isAnticipation"), false) && consumes_action;
+    let ch_cost = clamp_int(obj.get("chCost"), 0, MAX_COMBAT_STAT_VALUE * 10, 0);
+    let extra_ch_cost = clamp_int(obj.get("extraChCost"), 0, MAX_COMBAT_STAT_VALUE * 10, 0);
+    let has_ch_cost =
+        clamp_bool(obj.get("hasChCost"), (ch_cost + extra_ch_cost) > 0) || (ch_cost + extra_ch_cost) > 0;
 
     Some(CombatLogEntry {
         id,
@@ -420,8 +427,9 @@ fn sanitize_log_entry(
         skill_key,
         skill_name,
         tokens,
-        ch_cost: clamp_int(obj.get("chCost"), 0, MAX_COMBAT_STAT_VALUE * 10, 0),
-        extra_ch_cost: clamp_int(obj.get("extraChCost"), 0, MAX_COMBAT_STAT_VALUE * 10, 0),
+        ch_cost,
+        extra_ch_cost,
+        has_ch_cost,
         damage_taken: clamp_int(obj.get("damageTaken"), 0, MAX_COMBAT_STAT_VALUE * 10, 0),
         heal_amount,
         cooldown_spec,

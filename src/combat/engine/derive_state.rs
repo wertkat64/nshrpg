@@ -432,10 +432,10 @@ pub fn derive_combat_snapshot(session: &CombatSessionState) -> DerivedCombatSnap
             if entry.round == session.round && entry.consumes_nca {
                 nca_used += 1;
             }
-            if entry.round == session.round
-                && entry.consumes_action
-                && (entry.ch_cost + entry.extra_ch_cost) <= 1
-            {
+            let total_entry_ch = entry.ch_cost + entry.extra_ch_cost;
+            let entry_counts_zero_one_ch =
+                (entry.has_ch_cost || total_entry_ch > 0) && total_entry_ch <= 1;
+            if entry.round == session.round && entry_counts_zero_one_ch {
                 zero_one_ch_used += 1;
             }
         }

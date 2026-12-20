@@ -125,6 +125,8 @@ pub struct CombatLogToken {
     pub label: String,
     pub kind: CombatTokenKind,
     pub ch_cost: i32,
+    #[serde(default)]
+    pub has_ch_cost: bool,
     pub cooldown_spec: CooldownSpec,
     #[serde(default)]
     pub duration_spec: DurationSpec,
@@ -150,6 +152,8 @@ pub struct CombatLogEntry {
     pub tokens: Option<Vec<CombatLogToken>>,
     pub ch_cost: i32,
     pub extra_ch_cost: i32,
+    #[serde(default)]
+    pub has_ch_cost: bool,
     pub damage_taken: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heal_amount: Option<i32>,

@@ -99,3 +99,42 @@ fn catalog_parser_parses_all_five_committed_fixtures() {
     stats.set(StatKey::NIN, 5.0);
     let _eval = evaluate_catalog_requirements(&suiton.techniques[0].requirements, stats);
 }
+
+#[test]
+fn forgiving_search_handles_punctuation_romaji_typos_and_partial_fallback() {
+    use nshrpg::catalog::{normalize_search_text, score_search_partial, score_search_text};
+
+    // Punctuation stripping: colons, commas, hyphens do not break matching
+    let doro_kui = normalize_search_text("DOTON: DORO KUI - ELEMENTO TIERRA: TIERRA DEVORADORA");
+    assert!(score_search_text(&doro_kui, &normalize_search_text("doton doro kui")) >= 80.0);
+
+    let suikoudan = normalize_search_text("SUITON, SUIKOUDAN NO JUTSU - ELEMENTO AGUA, BALA TIBURÓN DE AGUA");
+    assert!(score_search_text(&suikoudan, &normalize_search_text("suiton suikoudan")) >= 80.0);
+
+    // Romaji long-vowel folding (suikodan -> suikoudan, doryuheki -> doryuuheki)
+    assert!(score_search_text(&suikoudan, &normalize_search_text("suiton suikodan")) > 50.0);
+
+    let doryuuheki = normalize_search_text("DOTON DORYUUHEKI - PARED DE TIERRA");
+    assert!(score_search_text(&doryuuheki, &normalize_search_text("doton doryuheki")) > 50.0);
+
+    // Non-contiguous multi-word matching
+    assert!(score_search_text(&doryuuheki, &normalize_search_text("doton pared")) > 50.0);
+
+    // Typo tolerance (1-2 edits on longer words)
+    assert!(score_search_text(&doryuuheki, &normalize_search_text("doton doryueki")) > 40.0);
+
+    // Compound words without space
+    let kage_bunshin = normalize_search_text("DOTON, KAGE BUNSHIN - ELEMENTO TIERRA, CLON DE SOMBRA");
+    assert!(score_search_text(&kage_bunshin, &normalize_search_text("kagebunshin")) > 40.0);
+
+    // Partial multi-word fallback when one word is misremembered (e.g. "doton chekuidan")
+    assert_eq!(
+        score_search_text(&doro_kui, &normalize_search_text("doton chekuidan")),
+        0.0
+    );
+    assert!(score_search_partial(&doro_kui, &normalize_search_text("doton chekuidan")) > 0.0);
+    assert_eq!(
+        score_search_partial(&suikoudan, &normalize_search_text("doton chekuidan")),
+        0.0
+    );
+}

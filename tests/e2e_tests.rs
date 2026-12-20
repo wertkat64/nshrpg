@@ -1465,3 +1465,131 @@ async fn e2e_combat_effect_durations_pt_actions_anticipation_and_post_cd() {
     ctx.assert_no_runtime_errors().await;
     ctx.close().await;
 }
+
+// ---------------------------------------------------------------------------
+// 8. Combat Starter Badge Selector, Zero-Dropdown Setup, & Forgiving Search E2E
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "Headless Chromium E2E test — build `dist/` with `trunk build --release` first"]
+async fn e2e_combat_starter_badges_and_forgiving_search_with_custom_cd() {
+    let ctx = E2eContext::launch().await;
+
+    ctx.click_testid("tab-combat").await;
+    ctx.wait_testid("combat-setup-panel").await;
+
+    // Setup panel uses 1-click badges instead of <select> dropdowns
+    assert!(
+        ctx.eval_bool(
+            r#"return document.querySelectorAll('[data-testid="combat-setup-panel"] select').length === 0;"#
+        )
+        .await,
+        "Expected zero <select> dropdowns inside Combat Setup"
+    );
+
+    // Give Attacker higher VEL (10) than Defender (4), then tap Defender badge to start Round 1
+    ctx.fill_testid("combat-setup-vel-slot-attacker-1", "10")
+        .await;
+    ctx.fill_testid("combat-setup-vel-slot-defender-1", "4")
+        .await;
+    ctx.click_testid("combat-setup-initiator-slot-defender-1")
+        .await;
+    ctx.click_testid("combat-setup-start").await;
+
+    // Defender starts Round 1 first despite lower VEL
+    ctx.wait_testid("combat-active-turn").await;
+    ctx.expect_contains_testid("combat-active-turn", "Defender 1")
+        .await;
+
+    // Forgiving search: "doton doro kui" matches "DOTON: DORO KUI..." despite punctuation
+    ctx.wait_testid("combat-form-skill-input").await;
+    ctx.fill_testid("combat-form-skill-input", "doton doro kui")
+        .await;
+    ctx.wait_testid("combat-form-suggestions").await;
+    ctx.expect_contains_testid("combat-form-suggestions", "DORO KUI")
+        .await;
+
+    // Custom / misremembered technique: "doton chekuidan" shows Doton fallback AND custom option
+    // Selecting custom option creates a token badge so CD can be assigned immediately
+    ctx.fill_testid("combat-form-skill-input", "doton chekuidan")
+        .await;
+    ctx.wait_testid("combat-form-pick-custom").await;
+    ctx.eval_void(
+        r#"
+        const el = document.querySelector('[data-testid="combat-form-pick-custom"]');
+        if (el) el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        "#,
+    )
+    .await;
+    ctx.wait_count(r#"span[data-testid^="combat-form-token-"]"#, 1)
+        .await;
+    ctx.click_selector(r#"[data-testid^="combat-form-token-cd-"]"#)
+        .await;
+    ctx.eval_void(
+        r#"
+        const btn = Array.from(document.querySelectorAll('[role="menu"] button'))
+            .find((b) => b.textContent.trim() === '2R');
+        if (btn) btn.click();
+        "#,
+    )
+    .await;
+    ctx.expect_contains_selector(r#"[data-testid^="combat-form-token-cd-"]"#, "2R")
+        .await;
+    ctx.click_testid("combat-form-submit").await;
+    ctx.wait_count(r#"[data-testid^="combat-log-entry-"]"#, 1)
+        .await;
+    ctx.expect_contains_selector(r#"[data-testid^="combat-log-entry-"]"#, "doton chekuidan")
+        .await;
+
+    // Leaving CH empty on custom technique must NOT count as 0/1 CH (no summary 0/1 CH badge yet)
+    ctx.wait_count(
+        r#"[data-testid="combat-summary-zero-one-ch-slot-defender-1"]"#,
+        0,
+    )
+    .await;
+
+    // Now log a custom technique with explicit "0" CH in Libre mode:
+    // MUST display "0 CH" badge in log AND count toward 0/1 CH (1/2) on collapsed card header!
+    ctx.fill_testid("combat-form-skill-input", "tecnica cero")
+        .await;
+    ctx.wait_testid("combat-form-pick-custom").await;
+    ctx.eval_void(
+        r#"
+        const el = document.querySelector('[data-testid="combat-form-pick-custom"]');
+        if (el) el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        "#,
+    )
+    .await;
+    ctx.click_testid("combat-form-mode-free").await;
+    ctx.click_testid("combat-form-details-toggle").await;
+    // Verify CH input starts empty before user types "0"
+    assert_eq!(
+        ctx.eval_string(r#"return document.querySelector('[data-testid="combat-form-ch"]')?.value ?? 'missing';"#)
+            .await,
+        ""
+    );
+    ctx.fill_testid("combat-form-ch", "0").await;
+    ctx.click_testid("combat-form-submit").await;
+    ctx.wait_count(r#"[data-testid^="combat-log-entry-"]"#, 2)
+        .await;
+    ctx.wait_selector(r#"[data-testid^="combat-log-zero-ch-"]"#)
+        .await;
+    ctx.expect_contains_testid("combat-summary-zero-one-ch-slot-defender-1", "0/1 CH: 1/2")
+        .await;
+
+    // Expand Defender card and edit max INT uses directly in active combat (+1 -> 4/4, -1 -> 3/3)
+    ctx.click_testid("combat-accordion-toggle-slot-defender-1")
+        .await;
+    ctx.wait_testid("combat-int-uses-slot-defender-1").await;
+    ctx.expect_contains_testid("combat-int-uses-slot-defender-1", "INT: 3/3")
+        .await;
+    ctx.click_testid("combat-int-inc-slot-defender-1").await;
+    ctx.expect_contains_testid("combat-int-uses-slot-defender-1", "INT: 4/4")
+        .await;
+    ctx.click_testid("combat-int-dec-slot-defender-1").await;
+    ctx.expect_contains_testid("combat-int-uses-slot-defender-1", "INT: 3/3")
+        .await;
+
+    ctx.assert_no_runtime_errors().await;
+    ctx.close().await;
+}
