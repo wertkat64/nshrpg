@@ -117,11 +117,30 @@ pub struct CatalogParseWarning {
     pub detail: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IndexedSearchToken {
+    pub raw_start: u32,
+    pub raw_end: u32,
+    pub folded_start: u32,
+    pub folded_end: u32,
+    pub raw_mask: u64,
+    pub folded_mask: u64,
+    pub is_ascii: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct IndexedSearchField {
+    pub raw: String,
+    pub folded: String,
+    pub tokens: Vec<IndexedSearchToken>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct CatalogNormalizedNames {
-    pub name: String,
-    pub romaji: String,
-    pub spanish: String,
+    pub name: IndexedSearchField,
+    pub romaji: IndexedSearchField,
+    pub spanish: IndexedSearchField,
+    pub search_text: IndexedSearchField,
 }
 
 #[derive(Debug, Clone)]

@@ -138,3 +138,60 @@ fn forgiving_search_handles_punctuation_romaji_typos_and_partial_fallback() {
         0.0
     );
 }
+
+#[test]
+fn indexed_catalog_search_is_fast_across_full_official_catalog() {
+    use std::time::Instant;
+    use nshrpg::catalog::{PreparedSearchQuery, score_catalog_names, score_catalog_names_partial};
+
+    let json_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("public/techniques.json");
+    let raw = std::fs::read_to_string(&json_path).expect("read public/techniques.json");
+    let dataset: CatalogDataset =
+        serde_json::from_str(&raw).expect("deserialize public/techniques.json");
+    let index = build_catalog_index(dataset.techniques);
+
+    let queries = [
+        "dot",
+        "doton doro kui",
+        "doton doryueki",
+        "doton chekuidan",
+        "kagebunshin",
+        "zzzzxxxx",
+    ];
+
+    let start = Instant::now();
+    for q in queries {
+        let pq = PreparedSearchQuery::new(q);
+        let mut hits = 0usize;
+        for names in &index.normalized_names {
+            if score_catalog_names(names, &pq, 0.6) > 0.0 {
+                hits += 1;
+            }
+        }
+        if hits < 3 && pq.is_multi_word() {
+            for names in &index.normalized_names {
+                if score_catalog_names_partial(names, &pq) > 0.0 {
+                    hits += 1;
+                }
+            }
+        }
+        if q != "zzzzxxxx" {
+            assert!(hits > 0, "Expected matches for query '{q}'");
+        } else {
+            assert_eq!(hits, 0, "Expected no matches for nonsense query");
+        }
+    }
+    let elapsed = start.elapsed();
+    let per_query_ms = elapsed.as_secs_f64() * 1000.0 / queries.len() as f64;
+    eprintln!(
+        "[bench] 6 full-catalog queries over {} techniques took {:.2}ms total ({:.2}ms/query)",
+        index.techniques.len(),
+        elapsed.as_secs_f64() * 1000.0,
+        per_query_ms
+    );
+    assert!(
+        per_query_ms < 50.0,
+        "Expected <50ms/query even in debug builds, got {:.2}ms/query",
+        per_query_ms
+    );
+}

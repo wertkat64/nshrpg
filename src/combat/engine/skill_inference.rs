@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::catalog::requirements::{
-    normalize_search_text, score_search_partial, score_search_text,
+    PreparedSearchQuery, normalize_search_text, score_catalog_names, score_catalog_names_partial,
+    score_normalized_str, score_normalized_str_partial,
 };
 use crate::catalog::types::{CatalogIndex, CatalogTechnique};
 use crate::combat::constants::{
@@ -519,8 +520,8 @@ fn parse_sheet_chakra_cost(raw: &str) -> Option<i32> {
         .map(|v| v.round() as i32)
 }
 
-fn score_match(haystack: &str, query: &str) -> f64 {
-    score_search_text(haystack, query)
+fn score_match(haystack: &str, query: &PreparedSearchQuery, allow_fuzzy: bool) -> f64 {
+    score_normalized_str(haystack, query, allow_fuzzy)
 }
 
 fn source_priority(source: SkillSuggestionSource) -> f64 {
@@ -607,6 +608,7 @@ pub fn search_skill_suggestions(
     if norm_query.chars().count() < MIN_SKILL_SUGGESTION_QUERY_CHARS {
         return Vec::new();
     }
+    let prepared_query = PreparedSearchQuery::from_normalized(&norm_query);
 
     enum Candidate<'a> {
         Sheet(&'a CharacterTechnique),
@@ -650,8 +652,8 @@ pub fn search_skill_suggestions(
             continue;
         }
         let norm_name = normalize_search_text(raw_name);
-        let match_score = score_match(&norm_name, &norm_query)
-            .max(score_match(catalog_extra, &norm_query) * 0.8);
+        let match_score = score_match(&norm_name, &prepared_query, true)
+            .max(score_match(catalog_extra, &prepared_query, false) * 0.8);
         if match_score > 0.0 {
             seen_keys.insert(key.clone());
             candidates.push(ScoredCandidate {
@@ -665,8 +667,8 @@ pub fn search_skill_suggestions(
 
     // 2. Built-in essentials
     for preset in ESSENTIAL_ACTIONS {
-        let match_score = score_match(&normalize_search_text(preset.label_es), &norm_query)
-            .max(score_match(&normalize_search_text(preset.label_en), &norm_query));
+        let match_score = score_match(&normalize_search_text(preset.label_es), &prepared_query, true)
+            .max(score_match(&normalize_search_text(preset.label_en), &prepared_query, true));
         if match_score > 0.0 && seen_keys.insert(preset.skill_key.to_string()) {
             candidates.push(ScoredCandidate {
                 score: source_priority(SkillSuggestionSource::Essential) + match_score,
@@ -679,7 +681,7 @@ pub fn search_skill_suggestions(
 
     // 3. Tools
     for tool in DEFAULT_TOOL_KIT_PRESETS {
-        let match_score = score_match(&normalize_search_text(tool.name), &norm_query);
+        let match_score = score_match(&normalize_search_text(tool.name), &prepared_query, true);
         let tool_key = format!("tool-{}", tool.key);
         if match_score > 0.0 && seen_keys.insert(tool_key.clone()) {
             candidates.push(ScoredCandidate {
@@ -691,28 +693,16 @@ pub fn search_skill_suggestions(
         }
     }
 
-    // 4. Official glossary catalog (pre-normalized names, deferred regex inference!)
+    // 4. Official glossary catalog (zero allocations, pre-indexed names, deferred regex inference!)
     if let Some(idx) = catalog_index {
         for (i, tech) in idx.techniques.iter().enumerate() {
             if seen_keys.contains(&tech.id) {
                 continue;
             }
-            let name_score = if let Some(names) = idx.normalized_names.get(i) {
-                score_match(&names.name, &norm_query)
-                    .max(score_match(&names.romaji, &norm_query))
-                    .max(score_match(&names.spanish, &norm_query))
+            let full_score = if let Some(names) = idx.normalized_names.get(i) {
+                score_catalog_names(names, &prepared_query, 0.6)
             } else {
-                score_match(&normalize_search_text(&tech.name), &norm_query)
-            };
-            let full_score = if name_score > 0.0 {
-                name_score
-            } else {
-                let search_text = idx
-                    .search_text_by_id
-                    .get(&tech.id)
-                    .map(|s| s.as_str())
-                    .unwrap_or("");
-                score_match(search_text, &norm_query) * 0.6
+                score_match(&normalize_search_text(&tech.name), &prepared_query, true)
             };
             if full_score > 0.0 {
                 seen_keys.insert(tech.id.clone());
@@ -727,7 +717,7 @@ pub fn search_skill_suggestions(
     }
 
     // 5. Partial multi-word fallback when full matches are scarce (e.g. "doton chekuidan" -> closest Doton techniques)
-    if candidates.len() < 3 && norm_query.contains(' ') {
+    if candidates.len() < 3 && prepared_query.is_multi_word() {
         for tech in &combatant.roster.sheet_techniques {
             let (key, raw_name) = match tech {
                 CharacterTechnique::Catalog(r) => {
@@ -747,7 +737,8 @@ pub fn search_skill_suggestions(
             if seen_keys.contains(&key) {
                 continue;
             }
-            let p_score = score_search_partial(&normalize_search_text(raw_name), &norm_query);
+            let p_score =
+                score_normalized_str_partial(&normalize_search_text(raw_name), &prepared_query);
             if p_score > 0.0 {
                 seen_keys.insert(key.clone());
                 candidates.push(ScoredCandidate {
@@ -765,11 +756,12 @@ pub fn search_skill_suggestions(
                     continue;
                 }
                 let p_score = if let Some(names) = idx.normalized_names.get(i) {
-                    score_search_partial(&names.name, &norm_query)
-                        .max(score_search_partial(&names.romaji, &norm_query))
-                        .max(score_search_partial(&names.spanish, &norm_query))
+                    score_catalog_names_partial(names, &prepared_query)
                 } else {
-                    score_search_partial(&normalize_search_text(&tech.name), &norm_query)
+                    score_normalized_str_partial(
+                        &normalize_search_text(&tech.name),
+                        &prepared_query,
+                    )
                 };
                 if p_score > 0.0 {
                     seen_keys.insert(tech.id.clone());

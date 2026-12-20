@@ -5,7 +5,7 @@ use crate::catalog::components::technique_card::CatalogTechniqueCard;
 use crate::catalog::constants::CATALOG_PAGE_SIZE;
 use crate::catalog::loader::{CatalogLoadStatus, use_catalog};
 use crate::catalog::requirements::{
-    normalize_search_text, score_search_partial, score_search_text,
+    PreparedSearchQuery, score_catalog_names, score_catalog_names_partial,
 };
 use crate::catalog::types::CatalogTechnique;
 use crate::i18n::{
@@ -38,72 +38,58 @@ pub fn CatalogPickerModal(
         }
     });
 
-    let filtered = Memo::new(move |_| {
+    let filtered = Memo::new(move |_| -> Vec<usize> {
         let Some(idx) = catalog.index.get() else {
             return Vec::new();
         };
-        let norm_q = normalize_search_text(&search_query.get());
+        let pq = PreparedSearchQuery::new(&search_query.get());
         let vil = village_filter.get();
         let rank_str = rank_filter.get();
         let cat_str = category_filter.get();
 
-        let base_matches: Vec<(usize, &CatalogTechnique)> = idx
+        let base_indices: Vec<usize> = idx
             .techniques
             .iter()
             .enumerate()
-            .filter(|(_, tech)| {
+            .filter_map(|(i, tech)| {
                 if !vil.is_empty() && tech.village != vil {
-                    return false;
+                    return None;
                 }
                 if !rank_str.is_empty() && tech.rank.as_str() != rank_str {
-                    return false;
+                    return None;
                 }
                 if !cat_str.is_empty() && tech.category.as_str() != cat_str {
-                    return false;
+                    return None;
                 }
-                true
+                Some(i)
             })
             .collect();
 
-        if norm_q.is_empty() {
-            return base_matches.into_iter().map(|(_, t)| t.clone()).collect();
+        if pq.is_empty() {
+            return base_indices;
         }
 
-        let mut scored: Vec<(f64, &CatalogTechnique)> = Vec::new();
-        for &(i, tech) in &base_matches {
-            let name_score = if let Some(names) = idx.normalized_names.get(i) {
-                score_search_text(&names.name, &norm_q)
-                    .max(score_search_text(&names.romaji, &norm_q))
-                    .max(score_search_text(&names.spanish, &norm_q))
+        let mut scored: Vec<(f64, usize)> = Vec::new();
+        for &i in &base_indices {
+            let full_score = if let Some(names) = idx.normalized_names.get(i) {
+                score_catalog_names(names, &pq, 0.7)
             } else {
                 0.0
             };
-            let full_score = if name_score > 0.0 {
-                name_score
-            } else {
-                let hay = idx
-                    .search_text_by_id
-                    .get(&tech.id)
-                    .map(|s| s.as_str())
-                    .unwrap_or("");
-                score_search_text(hay, &norm_q) * 0.7
-            };
             if full_score > 0.0 {
-                scored.push((full_score, tech));
+                scored.push((full_score, i));
             }
         }
 
-        if scored.is_empty() && norm_q.contains(' ') {
-            for &(i, tech) in &base_matches {
+        if scored.is_empty() && pq.is_multi_word() {
+            for &i in &base_indices {
                 let p_score = if let Some(names) = idx.normalized_names.get(i) {
-                    score_search_partial(&names.name, &norm_q)
-                        .max(score_search_partial(&names.romaji, &norm_q))
-                        .max(score_search_partial(&names.spanish, &norm_q))
+                    score_catalog_names_partial(names, &pq)
                 } else {
                     0.0
                 };
                 if p_score > 0.0 {
-                    scored.push((p_score, tech));
+                    scored.push((p_score, i));
                 }
             }
         }
@@ -111,10 +97,10 @@ pub fn CatalogPickerModal(
         scored.sort_by(|a, b| {
             b.0.partial_cmp(&a.0)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.1.name.cmp(&b.1.name))
+                .then_with(|| idx.techniques[a.1].name.cmp(&idx.techniques[b.1].name))
         });
 
-        scored.into_iter().map(|(_, t)| t.clone()).collect()
+        scored.into_iter().map(|(_, i)| i).collect()
     });
 
     view! {
@@ -280,12 +266,22 @@ pub fn CatalogPickerModal(
                                 }
                                 .into_any(),
                                 CatalogLoadStatus::Ready => {
-                                    let all = filtered.get();
                                     let limit = visible_limit.get();
-                                    let total = all.len();
+                                    let (total, visible_indices): (usize, Vec<usize>) =
+                                        filtered.with(|all| {
+                                            (all.len(), all.iter().take(limit).copied().collect())
+                                        });
                                     let shown = total.min(limit);
-                                    let visible: Vec<CatalogTechnique> =
-                                        all.into_iter().take(limit).collect();
+                                    let visible: Vec<CatalogTechnique> = catalog
+                                        .index
+                                        .get()
+                                        .map(|idx| {
+                                            visible_indices
+                                                .into_iter()
+                                                .filter_map(|i| idx.techniques.get(i).cloned())
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
 
                                     view! {
                                         <span class="text-xs text-muted">

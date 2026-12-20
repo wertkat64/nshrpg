@@ -7,7 +7,9 @@ use crate::ability_sheet::types::{
     AbilityBlock, AbilitySheetData, RenderedAbilityBlock, RenderedAbilityLine, RenderedQuickLine,
     WeaponBaseValues,
 };
-use crate::catalog::requirements::{normalize_search_text, score_search_text};
+use crate::catalog::requirements::{
+    PreparedSearchQuery, normalize_search_text, score_normalized_str, score_search_text,
+};
 use crate::combat::constants::MAX_COMBAT_INT_USES;
 use crate::combat::types::{CombatSetupDraft, TeamId};
 use crate::rules::{
@@ -975,11 +977,14 @@ pub fn filter_abilities<'a>(
     raw_query: &str,
     active_tab_id: &str,
 ) -> (Vec<&'a RenderedAbilityBlock>, bool) {
-    let terms = tokenize_search_query(raw_query);
-    let query_matches: Vec<&RenderedAbilityBlock> = all
-        .iter()
-        .filter(|b| matches_search_query(b, &terms))
-        .collect();
+    let pq = PreparedSearchQuery::new(raw_query);
+    let query_matches: Vec<&RenderedAbilityBlock> = if pq.is_empty() {
+        all.iter().collect()
+    } else {
+        all.iter()
+            .filter(|b| score_normalized_str(&b.search_haystack, &pq, true) > 0.0)
+            .collect()
+    };
 
     if active_tab_id == ALL_TABS_FILTER_ID {
         return (query_matches, false);
@@ -993,7 +998,7 @@ pub fn filter_abilities<'a>(
 
     // When the user actively searches and the current tab has 0 hits while other tabs have hits,
     // fall back to showing all matching results so they never miss a technique mid-combat.
-    if !terms.is_empty() && tab_matches.is_empty() && !query_matches.is_empty() {
+    if !pq.is_empty() && tab_matches.is_empty() && !query_matches.is_empty() {
         return (query_matches, true);
     }
 
